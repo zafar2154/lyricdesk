@@ -32,7 +32,8 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 ## Download
 
 1. Ambil `LyricDesk.exe` dari halaman [**Releases**](../../releases).
-2. Jalankan. Overlay dan ikon LyricDesk di system tray muncul. Klik ikon tray untuk membuka jendela utama.
+2. Jalankan. Jendela utama, overlay, dan ikon LyricDesk di system tray muncul.
+   Kalau LyricDesk start bersama Windows, yang muncul hanya overlay dan ikon tray.
 3. Buka **Spotify desktop** dan putar lagu.
 
 > Windows SmartScreen mungkin memberi peringatan karena file-nya tidak ditandatangani.

@@ -1012,7 +1012,7 @@ void SetAutoStart(bool on) {
   if (on) {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring v = L"\"" + std::wstring(exe) + L"\"";
+    std::wstring v = L"\"" + std::wstring(exe) + L"\" --tray";  // start quietly with Windows
     RegSetValueExW(k, L"LyricDesk", 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * 2));
   } else {
     RegDeleteValueW(k, L"LyricDesk");
@@ -1462,7 +1462,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   MediaStart(gMain, WM_APP_MEDIA);
   SetTimer(gMain, TIMER_TRIM, 5000, nullptr);
   SetTimer(gMain, TIMER_WATCH, 2000, nullptr);
-  if (wcsstr(GetCommandLineW(), L"--show-main")) UiOpen();
+  // Started by hand: show the main window. Started with Windows (--tray): only the overlay and tray icon.
+  if (AutoStartOn()) SetAutoStart(true);  // refreshes an older entry that lacks --tray
+  if (!wcsstr(GetCommandLineW(), L"--tray")) UiOpen();
 
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
