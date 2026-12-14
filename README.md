@@ -141,7 +141,7 @@ test\b.cmd
   berganti. Tiap frame hanya isian karaoke yang digambar ulang, dan hanya kalau ada yang berubah.
   Saat lagu di-pause tidak ada frame sama sekali.
 - **Data seperlunya**: lirik, romanisasi, dan terjemahan hanya disimpan untuk lagu yang sedang diputar.
-- **Memory dikembalikan**: tiap 15 detik memory yang tidak terpakai dikembalikan ke Windows.
+- **Memory dikembalikan**: tiap 5 detik memory yang tidak terpakai dikembalikan ke Windows.
 
 ## Struktur
 

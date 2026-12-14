@@ -1327,7 +1327,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_TIMER:
       if (wp == TIMER_FRAME) Tick();
-      else if (wp == TIMER_TRIM) { TrimMemory(); SetTimer(gMain, TIMER_TRIM, 15000, nullptr); }
+      else if (wp == TIMER_TRIM) { TrimMemory(); SetTimer(gMain, TIMER_TRIM, 5000, nullptr); }
       else if (wp == TIMER_WATCH) CheckIniChanged();
       return 0;
     case WM_DESTROY:
