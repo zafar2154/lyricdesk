@@ -3,8 +3,10 @@
 Overlay lirik karaoke mengambang untuk **Spotify desktop** di Windows 10/11.
 
 Lirik lagu yang sedang diputar tampil di atas semua jendela, dengan isian per kata seperti karaoke.
-LyricDesk berupa satu program C++ kecil: file `.exe` sekitar **465 KB**, memory sekitar **3–6 MB**,
-dan tidak perlu diinstal.
+Ada juga jendela utama berisi cover album, kontrol lagu, lirik yang ikut bergulir, dan pengaturan.
+LyricDesk berupa satu program C++ kecil: file `.exe` sekitar **670 KB**, tidak perlu diinstal.
+Memory sekitar **3–6 MB** saat hanya overlay yang berjalan, dan sekitar **20–27 MB** selama jendela
+utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 
 ## Fitur
 
@@ -17,7 +19,12 @@ dan tidak perlu diinstal.
   outline, bayangan, sudut, baris berikutnya, judul lagu
 - **Click-through**: overlay bisa dikunci supaya klik tembus ke jendela di belakangnya
   (misalnya saat main game atau kerja)
-- **Kontrol Spotify** dari tray: play/pause, next, previous
+- **Jendela utama**: cover album, judul, progress bar (klik untuk lompat), play/pause, next, previous,
+  dan lirik sinkron yang bergulir otomatis (klik satu baris untuk lompat ke sana, scroll untuk melihat
+  baris lain). Latarnya memakai warna dari cover album, seperti versi Electron.
+- **Pengaturan lengkap** di jendela utama (ikon ⚙): tab Lyrics, Overlay (dengan preview), Language,
+  dan General
+- **Kontrol Spotify** dari jendela utama atau tray: play/pause, next, previous
 - **Sync offset** kalau lirik terasa terlalu cepat atau lambat
 - **Start with Windows** (opsional)
 - Bisa untuk Spotify **Free**, tanpa login dan tanpa API key
@@ -25,7 +32,7 @@ dan tidak perlu diinstal.
 ## Download
 
 1. Ambil `LyricDesk.exe` dari halaman [**Releases**](../../releases).
-2. Jalankan. Ikon LyricDesk muncul di system tray.
+2. Jalankan. Overlay dan ikon LyricDesk di system tray muncul. Klik ikon tray untuk membuka jendela utama.
 3. Buka **Spotify desktop** dan putar lagu.
 
 > Windows SmartScreen mungkin memberi peringatan karena file-nya tidak ditandatangani.
@@ -35,20 +42,32 @@ dan tidak perlu diinstal.
 
 | Aksi | Cara |
 | --- | --- |
-| Tampilkan / sembunyikan overlay | `Ctrl + Alt + O`, atau klik kiri ikon tray |
+| Buka jendela utama | klik kiri ikon tray, menu → *Show LyricDesk*, atau jalankan `LyricDesk.exe` lagi |
+| Tampilkan / sembunyikan overlay | `Ctrl + Alt + O`, atau tombol *Overlay* di jendela utama |
 | Kunci / buka kunci (click-through) | `Ctrl + Alt + L`, atau tombol gembok di overlay |
 | Geser overlay | drag di mana saja pada overlay (saat tidak terkunci) |
 | Ubah ukuran | drag tepi atau sudut overlay |
 | Buka menu pengaturan | klik kanan ikon tray, klik kanan overlay, atau tombol ☰ di overlay |
 | Kembalikan posisi overlay | menu → *Move overlay to the default place* |
-| Keluar | menu → *Quit* |
+| Play/pause, next, previous di jendela utama | `Space`, `Ctrl + →`, `Ctrl + ←` |
+| Keluar | menu → *Quit* (menutup jendela utama hanya menyembunyikannya ke tray) |
 
 Tombol ☰, gembok, dan ✕ muncul di pojok kanan atas overlay saat kursor berada di atasnya
 (hanya saat overlay tidak terkunci).
 
 ## Pengaturan
 
-Semua pengaturan ada di menu tray:
+Pengaturan paling mudah diubah di jendela utama → ikon ⚙ (sama seperti versi Electron):
+
+- **Lyrics**: tema latar (warna album, gelap, hitam, custom), warna highlight, font, ukuran, ketebalan,
+  perataan lirik di jendela utama
+- **Overlay**: preview, tampil/kunci, preset, warna dan transparansi latar, sudut, font, ukuran,
+  ketebalan, warna teks, outline, bayangan, perataan, baris berikutnya, judul lagu
+- **Language**: romanisasi dan terjemahan, masing-masing bisa dinyalakan untuk jendela utama
+  dan/atau overlay
+- **General**: 30/60 fps, start with Windows, kembalikan posisi overlay, buka file pengaturan
+
+Hampir semuanya juga ada di menu tray:
 
 - **Look**: preset, font (dialog font Windows), ukuran dan ketebalan teks, perataan, warna highlight,
   warna teks, transparansi teks yang belum dinyanyikan, warna dan transparansi latar, sudut,
@@ -93,8 +112,26 @@ height=...
 [lyrics]
 offsetMs=0            ; -5000–5000; positif = lirik muncul lebih awal
 romanization=below    ; off | below | replace
+romanizeMain=1        ; romanisasi di jendela utama
+romanizeOverlay=1     ; romanisasi di overlay
 translate=0
 translateTo=id        ; id, en, ms, jw, su, ja, ko, zh-CN, zh-TW, th, vi, tl, hi, ar, es, pt, fr, de, it, nl, ru, tr
+translateMain=1
+translateOverlay=1
+
+[main]
+theme=album           ; album | dark | black | custom
+bgColor=#1d1b2e       ; latar untuk tema custom
+sungColor=#ffffff     ; warna highlight lirik
+font=Segoe UI Variable Display
+fontSize=100          ; 60–160 (%)
+fontWeight=800        ; 300–900
+align=left            ; left | center
+x=...                 ; posisi dan ukuran jendela utama dalam piksel
+y=...
+width=...
+height=...
+maximized=0
 ```
 
 </details>
@@ -141,17 +178,25 @@ test\b.cmd
   berganti. Tiap frame hanya isian karaoke yang digambar ulang, dan hanya kalau ada yang berubah.
   Saat lagu di-pause tidak ada frame sama sekali.
 - **Data seperlunya**: lirik, romanisasi, dan terjemahan hanya disimpan untuk lagu yang sedang diputar.
+- **Jendela utama hanya ada saat dibuka**: cover album baru dibaca saat jendela dibuka. Latar
+  (cover yang di-blur + gumpalan warna) digambar di seperempat resolusi lalu diperbesar. Panel kiri
+  disimpan sebagai gambar jadi, sehingga tiap frame hanya lirik dan progress bar yang digambar ulang.
+  Saat jendela ditutup, semua bitmap, teks, dan buffer-nya dibuang.
 - **Memory dikembalikan**: tiap 5 detik memory yang tidak terpakai dikembalikan ke Windows.
 
 ## Struktur
 
 ```
 src/main.cpp      jendela overlay, rendering, tray, menu, shortcut
-src/media.cpp     membaca Spotify lewat Windows media session (C++/WinRT)
+src/ui.cpp        jendela utama: player, lirik bergulir, pengaturan
+src/app.h         state yang dipakai bersama main.cpp dan ui.cpp
+src/media.cpp     membaca Spotify lewat Windows media session (C++/WinRT), termasuk cover album
 src/lyrics.cpp    LRCLIB, parser LRC + timing per kata, romanisasi, terjemahan
 src/settings.cpp  native.ini (+ impor sekali dari versi Electron lama, kalau ada)
 src/util.cpp      UTF-8/UTF-16, JSON, HTTPS (WinHTTP)
 src/app.manifest  DPI-aware per monitor, UTF-8
+src/app.rc        ikon aplikasi + info versi
+src/app.ico       ikon (dibuat oleh tools/make_icon.py, desainnya sama dengan versi Electron)
 test/test.cpp     tes cepat bagian lirik
 build.cmd         skrip build
 ```

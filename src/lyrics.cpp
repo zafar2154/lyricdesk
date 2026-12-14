@@ -98,6 +98,16 @@ LyricsResult FetchLyrics(const TrackInfo& t) {
     res.status = res.lines.empty() ? LyrStatus::None : LyrStatus::Synced;
   } else if (HasPlain(rec)) {
     res.status = LyrStatus::Plain;
+    std::wstring text = Widen(rec["plainLyrics"].s);
+    size_t a = 0;
+    for (;;) {
+      size_t b = text.find(L'\n', a);
+      std::wstring line = text.substr(a, b == std::wstring::npos ? std::wstring::npos : b - a);
+      if (!line.empty() && line.back() == L'\r') line.pop_back();
+      res.plain.push_back(line);
+      if (b == std::wstring::npos) break;
+      a = b + 1;
+    }
   } else {
     res.status = LyrStatus::None;
   }

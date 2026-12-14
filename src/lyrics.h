@@ -18,7 +18,8 @@ enum class LyrStatus { Loading, Synced, Plain, Instrumental, None, Error };
 
 struct LyricsResult {
   LyrStatus status = LyrStatus::None;
-  std::vector<Line> lines;  // only for Synced
+  std::vector<Line> lines;          // only for Synced
+  std::vector<std::wstring> plain;  // only for Plain: one entry per line
   std::string error;
 };
 

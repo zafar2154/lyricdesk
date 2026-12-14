@@ -94,7 +94,7 @@ static void Put(const wchar_t* sec, const wchar_t* key, int v) { Put(sec, key, s
 
 // ---------------- Import from the Electron version ----------------
 
-static void ImportElectron(Settings& s) {
+static void ImportElectron(Settings& s, bool mainOnly) {
   HANDLE f = CreateFileW((AppDataDir() + L"\\config.json").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                          nullptr, OPEN_EXISTING, 0, nullptr);
   if (f == INVALID_HANDLE_VALUE) return;
@@ -108,6 +108,29 @@ static void ImportElectron(Settings& s) {
   CloseHandle(f);
   Json j;
   if (!ParseJson(text, j)) return;
+
+  // Main window look
+  const Json& p = j["prefs"];
+  if (p["theme"].IsStr()) {
+    const std::string& t = p["theme"].s;
+    s.theme = t == "dark" ? 1 : t == "black" ? 2 : t == "custom" ? 3 : 0;
+  }
+  if (p["bgColor"].IsStr()) ParseColor(Widen(p["bgColor"].s), s.mainBg);
+  if (p["sungColor"].IsStr()) ParseColor(Widen(p["sungColor"].s), s.mainSung);
+  if (p["font"].NonEmptyStr()) s.mainFont = Widen(p["font"].s);
+  if (p["fontSize"].IsNum()) s.mainSize = std::clamp((int)p["fontSize"].n, 60, 160);
+  if (p["fontWeight"].IsNum()) s.mainWeight = std::clamp((int)p["fontWeight"].n, 300, 900);
+  if (p["align"].IsStr()) s.mainAlign = p["align"].s == "center" ? 1 : 0;
+  const Json& mb = j["mainBounds"];
+  if (mb["width"].IsNum() && mb["height"].IsNum() && mb["x"].IsNum() && mb["y"].IsNum()) {
+    double k = GetDpiForSystem() / 96.0;
+    s.mainX = (int)std::lround(mb["x"].n * k);
+    s.mainY = (int)std::lround(mb["y"].n * k);
+    s.mainW = (int)std::lround(mb["width"].n * k);
+    s.mainH = (int)std::lround(mb["height"].n * k);
+    s.hasMainBounds = true;
+  }
+  if (mainOnly) return;
 
   const Json& o = j["prefs"]["overlay"];
   auto num = [&](const char* k, int& v, int lo, int hi) { if (o[k].IsNum()) v = std::clamp((int)o[k].n, lo, hi); };
@@ -128,17 +151,19 @@ static void ImportElectron(Settings& s) {
   if (o["showNext"].type == Json::Bool) s.showNext = o["showNext"].b;
   if (o["showTitle"].type == Json::Bool) s.showTitle = o["showTitle"].b;
 
-  const Json& p = j["prefs"];
   if (p["performance"]["overlayFps"].IsNum()) s.fps = p["performance"]["overlayFps"].n >= 60 ? 60 : 30;
   const Json& r = p["romanization"];
   if (r.type == Json::Obj) {
-    bool on = r["enabled"].True() && !(r["overlay"].type == Json::Bool && !r["overlay"].b);
-    s.romanization = !on ? 0 : r["mode"].s == "replace" ? 2 : 1;
+    s.romanization = !r["enabled"].True() ? 0 : r["mode"].s == "replace" ? 2 : 1;
+    if (r["main"].type == Json::Bool) s.romMain = r["main"].b;
+    if (r["overlay"].type == Json::Bool) s.romOverlay = r["overlay"].b;
   }
   const Json& t = p["translation"];
   if (t.type == Json::Obj) {
-    s.translate = t["enabled"].True() && !(t["overlay"].type == Json::Bool && !t["overlay"].b);
+    s.translate = t["enabled"].True();
     if (t["lang"].NonEmptyStr()) s.lang = t["lang"].s;
+    if (t["main"].type == Json::Bool) s.trMain = t["main"].b;
+    if (t["overlay"].type == Json::Bool) s.trOverlay = t["overlay"].b;
   }
   if (j["offsetMs"].IsNum()) s.offsetMs = std::clamp((int)j["offsetMs"].n, -5000, 5000);
   if (j["overlayLocked"].type == Json::Bool) s.locked = j["overlayLocked"].b;
@@ -166,10 +191,11 @@ void LoadSettings(Settings& s) {
       WriteFile(f, &bom, sizeof(bom), &written, nullptr);
       CloseHandle(f);
     }
-    ImportElectron(s);
+    ImportElectron(s, false);
     SaveSettings(s);
     return;
   }
+  bool hasMain = !IniStr(L"main", L"theme", L"").empty();
   const wchar_t* O = L"overlay";
   std::wstring font = IniStr(O, L"font", s.font);
   if (!font.empty() && font.size() < 64) s.font = font;
@@ -206,6 +232,33 @@ void LoadSettings(Settings& s) {
   s.translate = IniBool(L_, L"translate", s.translate);
   std::string lang = Narrow(IniStr(L_, L"translateTo", Widen(s.lang)));
   if (!lang.empty() && lang.size() <= 8) s.lang = lang;
+  s.romMain = IniBool(L_, L"romanizeMain", s.romMain);
+  s.romOverlay = IniBool(L_, L"romanizeOverlay", s.romOverlay);
+  s.trMain = IniBool(L_, L"translateMain", s.trMain);
+  s.trOverlay = IniBool(L_, L"translateOverlay", s.trOverlay);
+
+  if (!hasMain) {
+    // Settings file from before the main window existed: take its look from the Electron version once.
+    ImportElectron(s, true);
+    SaveSettings(s);
+    return;
+  }
+  const wchar_t* M = L"main";
+  std::wstring th = IniStr(M, L"theme", L"album");
+  s.theme = th == L"dark" ? 1 : th == L"black" ? 2 : th == L"custom" ? 3 : 0;
+  IniColor(M, L"bgColor", s.mainBg);
+  IniColor(M, L"sungColor", s.mainSung);
+  std::wstring mf = IniStr(M, L"font", s.mainFont);
+  if (!mf.empty() && mf.size() < 64) s.mainFont = mf;
+  s.mainSize = IniInt(M, L"fontSize", s.mainSize, 60, 160);
+  s.mainWeight = IniInt(M, L"fontWeight", s.mainWeight, 300, 900);
+  s.mainAlign = IniStr(M, L"align", L"left") == L"center" ? 1 : 0;
+  s.mainW = IniInt(M, L"width", 0, 0, 20000);
+  s.mainH = IniInt(M, L"height", 0, 0, 20000);
+  s.mainX = IniInt(M, L"x", 0, -100000, 100000);
+  s.mainY = IniInt(M, L"y", 0, -100000, 100000);
+  s.hasMainBounds = s.mainW > 0 && s.mainH > 0;
+  s.mainMax = IniBool(M, L"maximized", false);
 }
 
 void SaveSettings(const Settings& s) {
@@ -242,4 +295,25 @@ void SaveSettings(const Settings& s) {
   Put(L_, L"romanization", s.romanization == 0 ? L"off" : s.romanization == 2 ? L"replace" : L"below");
   Put(L_, L"translate", s.translate ? 1 : 0);
   Put(L_, L"translateTo", Widen(s.lang));
+  Put(L_, L"romanizeMain", s.romMain ? 1 : 0);
+  Put(L_, L"romanizeOverlay", s.romOverlay ? 1 : 0);
+  Put(L_, L"translateMain", s.trMain ? 1 : 0);
+  Put(L_, L"translateOverlay", s.trOverlay ? 1 : 0);
+
+  const wchar_t* M = L"main";
+  const wchar_t* themes[] = {L"album", L"dark", L"black", L"custom"};
+  Put(M, L"theme", themes[std::clamp(s.theme, 0, 3)]);
+  Put(M, L"bgColor", FormatColor(s.mainBg));
+  Put(M, L"sungColor", FormatColor(s.mainSung));
+  Put(M, L"font", s.mainFont);
+  Put(M, L"fontSize", s.mainSize);
+  Put(M, L"fontWeight", s.mainWeight);
+  Put(M, L"align", s.mainAlign ? L"center" : L"left");
+  if (s.hasMainBounds) {
+    Put(M, L"x", s.mainX);
+    Put(M, L"y", s.mainY);
+    Put(M, L"width", s.mainW);
+    Put(M, L"height", s.mainH);
+  }
+  Put(M, L"maximized", s.mainMax ? 1 : 0);
 }

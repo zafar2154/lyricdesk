@@ -31,8 +31,22 @@ struct Settings {
   // Lyrics
   int offsetMs = 0;
   int romanization = 1;     // 0 off, 1 below the lyrics, 2 replace the lyrics
+  bool romMain = true, romOverlay = true;
   bool translate = false;
   std::string lang = "id";
+  bool trMain = true, trOverlay = true;
+
+  // Main window
+  int theme = 0;            // 0 album colors, 1 dark, 2 black, 3 custom
+  uint32_t mainBg = 0x1D1B2E;       // custom theme background
+  uint32_t mainSung = 0xFFFFFF;     // sung words / active line
+  std::wstring mainFont = L"Segoe UI Variable Display";
+  int mainSize = 100;       // % (60-160)
+  int mainWeight = 800;
+  int mainAlign = 0;        // 0 left, 1 center
+  bool hasMainBounds = false;
+  int mainX = 0, mainY = 0, mainW = 0, mainH = 0;  // physical pixels
+  bool mainMax = false;
 };
 
 struct Preset {

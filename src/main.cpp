@@ -1,23 +1,21 @@
 // LyricDesk (native): a floating karaoke lyrics overlay for the Spotify desktop app.
 // One small process: a layered window drawn with Direct2D (software) + DirectWrite,
 // Spotify read through the Windows media session, lyrics from LRCLIB.
-#include "util.h"
-#include "lyrics.h"
+#include "app.h"
 #include "media.h"
-#include "settings.h"
 
-#include <d2d1.h>
-#include <dwrite.h>
 #include <shellapi.h>
+#include <commctrl.h>
 #include <commdlg.h>
 #include <windowsx.h>
-#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
 #include <thread>
 
-using Microsoft::WRL::ComPtr;
+#ifndef LD_MUTEX
+#define LD_MUTEX L"Local\\LyricDeskNative"  // single-instance lock (tests build with another name)
+#endif
 
 enum : UINT {
   WM_APP_MEDIA = WM_APP + 1,
@@ -27,11 +25,11 @@ enum : UINT {
   WM_APP_TRAY,
   WM_APP_SHOW,
 };
-enum { TIMER_FRAME = 1, TIMER_TRIM, TIMER_WATCH };
+enum { TIMER_FRAME = 1, TIMER_TRIM, TIMER_WATCH, TIMER_SAVE };
 
-static Settings S;
-static HINSTANCE gInst;
-static HWND gMain, gOv;
+Settings S;
+HINSTANCE gInst;
+HWND gMain, gOv;
 static HICON gIcon;
 static NOTIFYICONDATAW gNid;
 static UINT gTaskbarCreated;
@@ -39,13 +37,11 @@ static FILETIME gIniTime;
 
 // ---------------- Playback ----------------
 
-struct Track {
-  std::wstring key, title, artist, album;
-  int64_t durationMs = 0;
-};
-static bool gHasTrack = false;
-static Track gTrack;
-static bool gPlaying = false;
+bool gHasTrack = false;
+Track gTrack;
+bool gPlaying = false;
+std::vector<uint8_t> gArt;
+std::wstring gArtKey;
 static int64_t gProgress = 0, gReceivedAt = 0, gLocalCmdAt = 0;
 
 // Interpolates the position between samples; only re-anchors on noticeable drift, so lyrics don't jitter.
@@ -72,21 +68,10 @@ struct Clock {
 };
 static Clock gClock;
 static int64_t Pos() { return gClock.Position() + S.offsetMs; }
+int64_t ClockPosition() { return gClock.Position(); }
 
 // ---------------- Lyrics state ----------------
 
-enum { X_NONE, X_LOADING, X_DONE, X_ERROR, X_SKIP };
-struct Extra {
-  std::wstring key;
-  std::string lang;
-  int status = X_NONE;
-  std::vector<std::wstring> lines;
-  std::string err;
-};
-struct DLine {
-  Line line;
-  std::wstring sub, tr;  // romanization (or the original in "replace" mode), translation
-};
 struct LyricsMsg { std::wstring key; LyricsResult res; };
 struct ExtraMsg {
   std::wstring key;
@@ -96,17 +81,17 @@ struct ExtraMsg {
   std::string err;
 };
 
-static std::wstring gLyrKey;
-static LyricsResult gLyr;
-static Extra gRom, gTr;
+std::wstring gLyrKey;
+LyricsResult gLyr;
+Extra gRom, gTr;
 static std::vector<DLine> gLines;
 static int gActive = -2;
 static bool gDirty = true;
 
 // ---------------- Rendering state ----------------
 
-static ComPtr<ID2D1Factory> gD2D;
-static ComPtr<IDWriteFactory> gDW;
+ComPtr<ID2D1Factory> gD2D;
+ComPtr<IDWriteFactory> gDW;
 static ComPtr<ID2D1DCRenderTarget> gRT;
 static ComPtr<ID2D1SolidColorBrush> gBrush, gSungB, gUnsungB;
 static ComPtr<ID2D1GradientStopCollection> gStops;
@@ -142,11 +127,9 @@ static bool gTimerOn;
 static UINT gTimerIv;
 
 static void Tick();
-static void ShowMenu();
-static void SetVisible(bool v);
-static void SetLocked(bool v);
+static void OnTrackChanged();
 
-static void TrimMemory() {
+void TrimMemory() {
   HEAP_OPTIMIZE_RESOURCES_INFORMATION info{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
   HeapSetInformation(nullptr, HeapOptimizeResources, &info, sizeof(info));
   SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
@@ -166,14 +149,19 @@ static D2D1_COLOR_F NextColor() { return Rgb(S.unsungColor, std::max(0.45f, Unsu
 
 // ---------------- Display lines ----------------
 
-static void RebuildLines() {
-  gLines.clear();
-  gActive = -2;
-  gDirty = true;
-  if (gLyr.status != LyrStatus::Synced || !gHasTrack || gLyrKey != gTrack.key) return;
-  bool rom = S.romanization && gRom.key == gLyrKey && gRom.status == X_DONE;
+static bool RomReady(bool ov) {
+  return S.romanization && (ov ? S.romOverlay : S.romMain) && gRom.key == gLyrKey && gRom.status == X_DONE;
+}
+static bool TrReady(bool ov) {
+  return S.translate && (ov ? S.trOverlay : S.trMain) && gTr.key == gLyrKey && gTr.lang == S.lang && gTr.status == X_DONE;
+}
+
+std::vector<DLine> BuildDisplay(bool forOverlay) {
+  std::vector<DLine> gLines;  // shadows the overlay's list on purpose
+  if (gLyr.status != LyrStatus::Synced || !gHasTrack || gLyrKey != gTrack.key) return gLines;
+  bool rom = RomReady(forOverlay);
   bool replace = S.romanization == 2;
-  bool tr = S.translate && gTr.key == gLyrKey && gTr.lang == S.lang && gTr.status == X_DONE;
+  bool tr = TrReady(forOverlay);
   for (size_t i = 0; i < gLyr.lines.size(); i++) {
     const Line& l = gLyr.lines[i];
     std::wstring rm = rom && i < gRom.lines.size() ? gRom.lines[i] : L"";
@@ -193,6 +181,28 @@ static void RebuildLines() {
     intro.line.interlude = true;
     gLines.insert(gLines.begin(), std::move(intro));
   }
+  return gLines;
+}
+
+std::vector<DLine> BuildPlain() {
+  std::vector<DLine> rows;
+  if (gLyr.status != LyrStatus::Plain || !gHasTrack || gLyrKey != gTrack.key) return rows;
+  bool rom = RomReady(false), replace = S.romanization == 2, tr = TrReady(false);
+  for (size_t i = 0; i < gLyr.plain.size(); i++) {
+    DLine d;
+    std::wstring rm = rom && i < gRom.lines.size() ? gRom.lines[i] : L"";
+    d.line.text = !rm.empty() && replace ? rm : gLyr.plain[i];
+    d.sub = rm.empty() ? L"" : replace ? gLyr.plain[i] : rm;
+    d.tr = tr && i < gTr.lines.size() ? gTr.lines[i] : L"";
+    rows.push_back(std::move(d));
+  }
+  return rows;
+}
+
+static void RebuildLines() {
+  gLines = BuildDisplay(true);
+  gActive = -2;
+  gDirty = true;
 }
 
 static int FindActive(int64_t pos) {
@@ -206,13 +216,18 @@ static int FindActive(int64_t pos) {
 }
 
 static std::vector<std::wstring> LyricTexts() {
+  if (gLyr.status == LyrStatus::Plain) return gLyr.plain;
   std::vector<std::wstring> t;
   for (auto& l : gLyr.lines) t.push_back(l.text);
   return t;
 }
 
+static bool HasText() {
+  return (gLyr.status == LyrStatus::Synced || gLyr.status == LyrStatus::Plain) && gHasTrack && gLyrKey == gTrack.key;
+}
+
 static void MaybeRomanize() {
-  if (!S.romanization || gLyr.status != LyrStatus::Synced || gLyrKey != gTrack.key) return;
+  if (!S.romanization || !(S.romOverlay || S.romMain) || !HasText()) return;
   if (gRom.key == gLyrKey && (gRom.status == X_LOADING || gRom.status == X_DONE || gRom.status == X_SKIP)) return;
   std::vector<std::wstring> texts = LyricTexts();
   gRom = Extra();
@@ -229,7 +244,7 @@ static void MaybeRomanize() {
 }
 
 static void MaybeTranslate() {
-  if (!S.translate || gLyr.status != LyrStatus::Synced || gLyrKey != gTrack.key) return;
+  if (!S.translate || !(S.trOverlay || S.trMain) || !HasText()) return;
   if (gTr.key == gLyrKey && gTr.lang == S.lang && (gTr.status == X_LOADING || gTr.status == X_DONE || gTr.status == X_SKIP)) return;
   gTr = Extra();
   gTr.key = gLyrKey;
@@ -262,8 +277,11 @@ static void OnTrackChanged() {
   gLyr.status = LyrStatus::Loading;
   gRom = Extra();
   gTr = Extra();
+  std::vector<uint8_t>().swap(gArt);
+  gArtKey.clear();
   RebuildLines();
   UpdateTooltip();
+  UiOnTrack();
   TrackInfo ti{gTrack.title, gTrack.artist, gTrack.album, gTrack.durationMs};
   std::wstring key = gTrack.key;
   std::thread([ti, key] {
@@ -283,6 +301,7 @@ static void OnMedia(MediaSample* d) {
       RebuildLines();
       gClock.Sync();
       UpdateTooltip();
+      UiOnTrack();
     }
     Tick();
     return;
@@ -304,11 +323,28 @@ static void OnMedia(MediaSample* d) {
     gTrack = t;
     OnTrackChanged();
   }
+  if (!d->art.empty()) {
+    gArt = std::move(d->art);
+    gArtKey = gTrack.key;
+    UiOnArt();
+  }
   gClock.Sync();
   Tick();
+  UiOnPlayback();
 }
 
-static void PlayerCommand(const char* cmd) {
+void PlayerCommand(const char* cmd, int64_t arg) {
+  if (!strcmp(cmd, "seek")) {
+    if (!gHasTrack) return;
+    gProgress = std::max<int64_t>(0, gTrack.durationMs ? std::min(arg, gTrack.durationMs) : arg);
+    gReceivedAt = NowMs();
+    gLocalCmdAt = NowMs();
+    gClock.Sync();
+    Tick();
+    UiOnPlayback();
+    MediaCommand("seek " + std::to_string(gProgress));
+    return;
+  }
   if (!strcmp(cmd, "toggle") && gHasTrack) {
     gProgress = gClock.Position();
     gReceivedAt = NowMs();
@@ -316,6 +352,7 @@ static void PlayerCommand(const char* cmd) {
     gLocalCmdAt = NowMs();
     gClock.Sync();
     Tick();
+    UiOnPlayback();
   }
   MediaCommand(cmd);
 }
@@ -737,11 +774,18 @@ static void Tick() {
   UpdateTimer();
 }
 
-static void Changed() {
-  Save();
+void SettingsChanged(bool saveNow) {
+  if (saveNow) {
+    KillTimer(gMain, TIMER_SAVE);
+    Save();
+  } else {
+    SetTimer(gMain, TIMER_SAVE, 600, nullptr);
+  }
   gDirty = true;
   Tick();
+  UiOnSettings();
 }
+static void Changed() { SettingsChanged(true); }
 
 // ---------------- Overlay window ----------------
 
@@ -920,7 +964,7 @@ static void CreateOverlay() {
   gScale = GetDpiForWindow(gOv) / 96.f;
 }
 
-static void SetVisible(bool v) {
+void SetVisible(bool v) {
   S.visible = v;
   if (v) {
     if (!gOv) CreateOverlay();
@@ -935,9 +979,10 @@ static void SetVisible(bool v) {
   UpdateTimer();
   Save();
   TrimMemory();
+  UiOnSettings();
 }
 
-static void SetLocked(bool v) {
+void SetLocked(bool v) {
   S.locked = v;
   gHover = false;
   ApplyLockStyle();
@@ -949,6 +994,7 @@ static void SetLocked(bool v) {
 enum {
   ID_TITLE = 1, ID_SHOW, ID_LOCK, ID_FONT, ID_C_SUNG, ID_C_UNSUNG, ID_C_BG, ID_C_OUTLINE, ID_SHOWNEXT, ID_SHOWTITLE,
   ID_FPS60, ID_PLAY, ID_NEXTT, ID_PREV, ID_OPENINI, ID_QUIT, ID_RETRY, ID_RESETPOS, ID_AUTOSTART,
+  ID_OPENUI, ID_SETTINGS, ID_OVSETTINGS,
   // Ranges are 1000 apart so values like "100%" never reach the next range.
   ID_PRESET = 1000, ID_SIZE = 2000, ID_BGOP = 3000, ID_UNOP = 4000, ID_OUTLINE = 5000, ID_SHADOW = 6000,
   ID_RADIUS = 7000, ID_ALIGN = 8000, ID_ROM = 8100, ID_TROFF = 8200, ID_TR = 8300, ID_OFF = 9000, ID_WEIGHT = 10000,
@@ -956,11 +1002,11 @@ enum {
 
 static const wchar_t* RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
-static bool AutoStartOn() {
+bool AutoStartOn() {
   return RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, L"LyricDesk", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) == ERROR_SUCCESS;
 }
 
-static void SetAutoStart(bool on) {
+void SetAutoStart(bool on) {
   HKEY k;
   if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
   if (on) {
@@ -980,11 +1026,11 @@ static void Add(HMENU m, UINT id, const std::wstring& text, bool checked = false
 static void Sep(HMENU m) { AppendMenuW(m, MF_SEPARATOR, 0, nullptr); }
 static void Sub(HMENU m, HMENU sub, const std::wstring& text) { AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, text.c_str()); }
 
-static bool PickColor(uint32_t& c) {
+bool PickColor(uint32_t& c, HWND owner) {
   static COLORREF custom[16] = {RGB(255, 255, 255), RGB(255, 216, 77), RGB(30, 215, 96), RGB(92, 225, 255),
                                 RGB(255, 92, 138), RGB(177, 140, 255), RGB(255, 159, 67), RGB(20, 20, 28), RGB(0, 0, 0)};
   CHOOSECOLORW cc{sizeof(cc)};
-  cc.hwndOwner = gMain;
+  cc.hwndOwner = owner ? owner : gMain;
   cc.rgbResult = RGB((c >> 16) & 255, (c >> 8) & 255, c & 255);
   cc.lpCustColors = custom;
   cc.Flags = CC_RGBINIT | CC_FULLOPEN;
@@ -993,21 +1039,21 @@ static bool PickColor(uint32_t& c) {
   return true;
 }
 
-static bool PickFont() {
+bool PickFont(std::wstring& family, int* sizePx, int& weight, HWND owner) {
   LOGFONTW lf{};
-  wcsncpy_s(lf.lfFaceName, S.font.c_str(), _TRUNCATE);
-  lf.lfWeight = S.fontWeight;
+  wcsncpy_s(lf.lfFaceName, family.c_str(), _TRUNCATE);
+  lf.lfWeight = weight;
   HDC dc = GetDC(nullptr);
-  lf.lfHeight = -MulDiv(S.fontSize, GetDeviceCaps(dc, LOGPIXELSY), 96);
+  lf.lfHeight = -MulDiv(sizePx ? *sizePx : 24, GetDeviceCaps(dc, LOGPIXELSY), 96);
   ReleaseDC(nullptr, dc);
   CHOOSEFONTW cf{sizeof(cf)};
-  cf.hwndOwner = gMain;
+  cf.hwndOwner = owner ? owner : gMain;
   cf.lpLogFont = &lf;
   cf.Flags = CF_SCREENFONTS | CF_INITTOLOGFONTSTRUCT | CF_NOVERTFONTS | CF_LIMITSIZE;
   cf.nSizeMin = 11;
   cf.nSizeMax = 72;
   if (!ChooseFontW(&cf)) return false;
-  S.fontSize = std::clamp(MulDiv(cf.iPointSize, 96, 720), 14, 96);
+  if (sizePx) *sizePx = std::clamp(MulDiv(cf.iPointSize, 96, 720), 14, 96);
   // The dialog speaks GDI names ("Segoe UI Semibold"); DirectWrite wants family + weight.
   ComPtr<IDWriteGdiInterop> gi;
   ComPtr<IDWriteFont> font;
@@ -1023,22 +1069,66 @@ static bool PickFont() {
     std::wstring n(len + 1, L'\0');
     names->GetString(idx, n.data(), len + 1);
     n.resize(len);
-    S.font = n;
-    S.fontWeight = std::clamp((int)font->GetWeight(), 300, 900);
+    family = n;
+    weight = std::clamp((int)font->GetWeight(), 300, 900);
   } else {
-    S.font = lf.lfFaceName;
-    S.fontWeight = std::clamp((int)lf.lfWeight, 300, 900);
+    family = lf.lfFaceName;
+    weight = std::clamp((int)lf.lfWeight, 300, 900);
   }
   return true;
 }
 
+void ResetOverlayPosition() {
+  S.hasBounds = false;
+  if (gOv) {
+    DefaultBounds();
+    SaveBounds();
+    SetWindowPos(gOv, nullptr, gX, gY, gW, gH, SWP_NOZORDER | SWP_NOACTIVATE);
+  }
+}
+
+void OpenSettingsFile() {
+  Save();
+  std::wstring line = L"notepad.exe \"" + SettingsPath() + L"\"";
+  STARTUPINFOW si{sizeof(si)};
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+void LyricsOptionsChanged() {
+  MaybeRomanize();
+  MaybeTranslate();
+  RebuildLines();
+  Save();
+  Tick();
+  UiOnLyrics();
+  UiOnSettings();
+}
+
+void RetryExtras() {
+  if (gLyr.status == LyrStatus::Error && gHasTrack) OnTrackChanged();
+  if (gRom.status == X_ERROR) gRom = Extra();
+  if (gTr.status == X_ERROR) gTr = Extra();
+  LyricsOptionsChanged();
+}
+
+void QuitApp() {
+  UiClose();
+  PostQuitMessage(0);
+}
+
 static std::wstring Pct(int v) { return std::to_wstring(v) + L"%"; }
 
-static void ShowMenu() {
+void ShowMenu() {
   HMENU m = CreatePopupMenu();
   std::wstring head = gHasTrack ? L"♪ " + gTrack.title + L" — " + gTrack.artist : L"Nothing playing in Spotify";
   if (head.size() > 60) head = head.substr(0, 59) + L"…";
   Add(m, ID_TITLE, head, false, false);
+  Add(m, ID_OPENUI, L"Show LyricDesk");
+  Add(m, ID_SETTINGS, L"Settings…");
   bool err = gRom.status == X_ERROR || gTr.status == X_ERROR || gLyr.status == LyrStatus::Error;
   if (err) {
     std::string e = gLyr.status == LyrStatus::Error ? gLyr.error : gRom.status == X_ERROR ? gRom.err : gTr.err;
@@ -1047,6 +1137,7 @@ static void ShowMenu() {
   Sep(m);
   Add(m, ID_SHOW, L"Show overlay\tCtrl+Alt+O", S.visible);
   Add(m, ID_LOCK, L"Lock overlay (click-through)\tCtrl+Alt+L", S.locked, S.visible);
+  Add(m, ID_OVSETTINGS, L"Overlay settings…");
   Add(m, ID_RESETPOS, L"Move overlay to the default place");
   Sep(m);
 
@@ -1126,21 +1217,18 @@ static void ShowMenu() {
   DestroyMenu(m);  // destroys the submenus too
 
   bool relyrics = false;
-  if (cmd == ID_SHOW) { SetVisible(!S.visible); cmd = 0; }
+  if (cmd == ID_OPENUI) { UiOpen(); cmd = 0; }
+  else if (cmd == ID_SETTINGS) { UiOpen(L"lyrics"); cmd = 0; }
+  else if (cmd == ID_OVSETTINGS) { UiOpen(L"overlay"); cmd = 0; }
+  else if (cmd == ID_SHOW) { SetVisible(!S.visible); cmd = 0; }
   else if (cmd == ID_LOCK) { SetLocked(!S.locked); cmd = 0; }
-  else if (cmd == ID_RESETPOS) {
-    S.hasBounds = false;
-    if (gOv) {
-      DefaultBounds();
-      SaveBounds();
-      SetWindowPos(gOv, nullptr, gX, gY, gW, gH, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-  } else if (cmd == ID_FONT) { if (!PickFont()) cmd = 0; }
-  else if (cmd == ID_C_SUNG) { if (!PickColor(S.sungColor)) cmd = 0; }
-  else if (cmd == ID_C_UNSUNG) { if (!PickColor(S.unsungColor)) cmd = 0; }
-  else if (cmd == ID_C_BG) { if (!PickColor(S.bgColor)) cmd = 0; }
+  else if (cmd == ID_RESETPOS) { ResetOverlayPosition(); cmd = 0; }
+  else if (cmd == ID_FONT) { if (!PickFont(S.font, &S.fontSize, S.fontWeight, nullptr)) cmd = 0; }
+  else if (cmd == ID_C_SUNG) { if (!PickColor(S.sungColor, nullptr)) cmd = 0; }
+  else if (cmd == ID_C_UNSUNG) { if (!PickColor(S.unsungColor, nullptr)) cmd = 0; }
+  else if (cmd == ID_C_BG) { if (!PickColor(S.bgColor, nullptr)) cmd = 0; }
   else if (cmd == ID_C_OUTLINE) {
-    if (!PickColor(S.outlineColor)) cmd = 0;
+    if (!PickColor(S.outlineColor, nullptr)) cmd = 0;
     else if (!S.outline) S.outline = 2;
   }
   else if (cmd == ID_SHOWNEXT) S.showNext = !S.showNext;
@@ -1150,23 +1238,9 @@ static void ShowMenu() {
   else if (cmd == ID_NEXTT) { PlayerCommand("next"); cmd = 0; }
   else if (cmd == ID_PREV) { PlayerCommand("previous"); cmd = 0; }
   else if (cmd == ID_AUTOSTART) { SetAutoStart(!AutoStartOn()); cmd = 0; }
-  else if (cmd == ID_OPENINI) {
-    Save();
-    std::wstring line = L"notepad.exe \"" + SettingsPath() + L"\"";
-    STARTUPINFOW si{sizeof(si)};
-    PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
-      CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-    }
-    cmd = 0;
-  } else if (cmd == ID_QUIT) { PostQuitMessage(0); cmd = 0; }
-  else if (cmd == ID_RETRY) {
-    if (gLyr.status == LyrStatus::Error && gHasTrack) OnTrackChanged();
-    if (gRom.status == X_ERROR) gRom = Extra();
-    if (gTr.status == X_ERROR) gTr = Extra();
-    relyrics = true;
-  }
+  else if (cmd == ID_OPENINI) { OpenSettingsFile(); cmd = 0; }
+  else if (cmd == ID_QUIT) { QuitApp(); cmd = 0; }
+  else if (cmd == ID_RETRY) { RetryExtras(); cmd = 0; }
   else if (cmd >= ID_WEIGHT) S.fontWeight = cmd - ID_WEIGHT;
   else if (cmd >= ID_OFF) {
     static const int d[] = {-500, -100, 0, 100, 500};
@@ -1185,12 +1259,8 @@ static void ShowMenu() {
   else if (cmd >= ID_SIZE) S.fontSize = cmd - ID_SIZE;
   else if (cmd >= ID_PRESET) ApplyPreset(S, cmd - ID_PRESET);
 
-  if (relyrics) {
-    MaybeRomanize();
-    MaybeTranslate();
-    RebuildLines();
-  }
-  if (cmd) Changed();
+  if (relyrics) LyricsOptionsChanged();
+  else if (cmd) Changed();
   TrimMemory();
 }
 
@@ -1212,9 +1282,11 @@ static void CheckIniChanged() {
   MaybeTranslate();
   RebuildLines();
   Tick();
+  UiOnLyrics();
+  UiOnSettings();
 }
 
-// ---------------- Tray icon (drawn in code) ----------------
+// ---------------- Tray icon (fallback when the resource is missing) ----------------
 
 static HICON MakeIcon(int size) {
   BITMAPINFO bi{};
@@ -1293,6 +1365,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         MaybeTranslate();
         RebuildLines();
         Tick();
+        UiOnLyrics();
       }
       delete m;
       SetTimer(gMain, TIMER_TRIM, 3000, nullptr);
@@ -1310,16 +1383,17 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         x.err = m->err;
         RebuildLines();
         Tick();
+        UiOnLyrics();
       }
       delete m;
       return 0;
     }
     case WM_APP_TRAY:
-      if (LOWORD(lp) == WM_LBUTTONUP) SetVisible(!S.visible);
+      if (LOWORD(lp) == WM_LBUTTONUP) UiOpen();
       else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) ShowMenu();
       return 0;
     case WM_APP_SHOW:
-      if (!S.visible) SetVisible(true);
+      UiOpen();
       return 0;
     case WM_HOTKEY:
       if (wp == 1) SetVisible(!S.visible);
@@ -1329,6 +1403,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == TIMER_FRAME) Tick();
       else if (wp == TIMER_TRIM) { TrimMemory(); SetTimer(gMain, TIMER_TRIM, 5000, nullptr); }
       else if (wp == TIMER_WATCH) CheckIniChanged();
+      else if (wp == TIMER_SAVE) { KillTimer(gMain, TIMER_SAVE); Save(); }
       return 0;
     case WM_DESTROY:
       PostQuitMessage(0);
@@ -1340,7 +1415,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-  HANDLE single = CreateMutexW(nullptr, TRUE, L"Local\\LyricDeskNative");
+  HANDLE single = CreateMutexW(nullptr, TRUE, LD_MUTEX);
   if (GetLastError() == ERROR_ALREADY_EXISTS) {
     HWND other = FindWindowW(L"LyricDeskMain", nullptr);
     if (other) PostMessageW(other, WM_APP_SHOW, 0, 0);
@@ -1373,10 +1448,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   wc.lpszClassName = L"LyricDeskOverlay";
   wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
   RegisterClassW(&wc);
+  UiRegisterClass();
 
   gMain = CreateWindowExW(WS_EX_TOOLWINDOW, L"LyricDeskMain", L"LyricDesk", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
   gTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
-  gIcon = MakeIcon(GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()));
+  int ic = GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem());
+  if (FAILED(LoadIconWithScaleDown(inst, MAKEINTRESOURCEW(1), ic, ic, &gIcon))) gIcon = MakeIcon(ic);
   AddTray();
   RegisterHotKey(gMain, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'O');
   RegisterHotKey(gMain, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L');
@@ -1385,6 +1462,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   MediaStart(gMain, WM_APP_MEDIA);
   SetTimer(gMain, TIMER_TRIM, 5000, nullptr);
   SetTimer(gMain, TIMER_WATCH, 2000, nullptr);
+  if (wcsstr(GetCommandLineW(), L"--show-main")) UiOpen();
 
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -1392,6 +1470,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DispatchMessageW(&msg);
   }
   Shell_NotifyIconW(NIM_DELETE, &gNid);
+  UiClose();
   Save();
   ExitProcess(0);  // background threads may be waiting on the network
 }
