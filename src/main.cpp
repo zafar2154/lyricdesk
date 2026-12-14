@@ -659,10 +659,28 @@ static void RenderBase() {
   memcpy(gBase.data(), gBits, N * 4);
 }
 
+// Hover buttons from the right: 0 quit, 1 lock, 2 "Karaoke" (opens the main window).
+static ComPtr<IDWriteTextLayout> gKaraokeL;
+static float KaraokeW() {
+  if (!gKaraokeL) {
+    ComPtr<IDWriteTextFormat> f;
+    gDW->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                          DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"en-us", &f);
+    if (f) gDW->CreateTextLayout(L"Karaoke", 7, f.Get(), 1000, 100, &gKaraokeL);
+  }
+  DWRITE_TEXT_METRICS m{};
+  if (gKaraokeL) gKaraokeL->GetMetrics(&m);
+  return m.width + 22;
+}
+
 static D2D1_RECT_F ButtonRect(int i) {
   float R = gW / gScale - 4 - 6;
-  float r = R - i * 28;
-  return D2D1::RectF(r - 26, 8, r, 34);
+  if (i < 2) {
+    float r = R - i * 28;
+    return D2D1::RectF(r - 26, 8, r, 34);
+  }
+  float r = R - 56;
+  return D2D1::RectF(r - KaraokeW(), 8, r, 34);
 }
 
 static void DrawHover() {
@@ -670,7 +688,7 @@ static void DrawHover() {
   gBrush->SetColor(D2D1::ColorF(1, 1, 1, 0.25f));
   gRT->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4.5f, 4.5f, Wd - 4.5f, Hd - 4.5f), (float)S.radius, (float)S.radius),
                             gBrush.Get(), 1);
-  // Buttons from the right: close, lock, menu.
+  // Buttons from the right: quit, lock, Karaoke.
   for (int i = 0; i < 3; i++) {
     D2D1_RECT_F r = ButtonRect(i);
     gBrush->SetColor(D2D1::ColorF(0, 0, 0, gHoverBtn == i ? 0.75f : 0.45f));
@@ -683,8 +701,10 @@ static void DrawHover() {
     } else if (i == 1) {
       gRT->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 3.5f, cy - 7, cx + 3.5f, cy + 1), 3.5f, 3.5f), gBrush.Get(), 1.8f);
       gRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 5.5f, cy - 1.5f, cx + 5.5f, cy + 6.5f), 1.5f, 1.5f), gBrush.Get());
-    } else {
-      for (int k = -1; k <= 1; k++) gRT->DrawLine({cx - 5.5f, cy + k * 4.f}, {cx + 5.5f, cy + k * 4.f}, gBrush.Get(), 1.8f);
+    } else if (gKaraokeL) {
+      DWRITE_TEXT_METRICS m{};
+      gKaraokeL->GetMetrics(&m);
+      gRT->DrawTextLayout({cx - m.width / 2, cy - m.height / 2}, gKaraokeL.Get(), gBrush.Get());
     }
   }
 }
@@ -932,9 +952,9 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ReleaseCapture();
       if (dragged) SaveBounds();
       if (pressed >= 0 && ButtonAt(p) == pressed) {
-        if (pressed == 0) SetVisible(false);
+        if (pressed == 0) QuitApp();
         else if (pressed == 1) SetLocked(true);
-        else ShowMenu();
+        else UiOpen();
       }
       return 0;
     }

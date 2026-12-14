@@ -580,7 +580,7 @@ void Layout() {
   // Chips flow in centered rows.
   float wMinus = MiniW(L"−"), wPlus = MiniW(L"+"), wLab = TextW(OffLabel(), 12.5f, 400);
   struct It { int id; float w; } items[] = {
-      {H_OVERLAY, ChipW(L"Overlay")}, {H_LOCK, ChipW(L"Lock")}, {H_TRANSLATE, ChipW(L"Translate")},
+      {H_OVERLAY, ChipW(L"Overlay")}, {H_TRANSLATE, ChipW(L"Translate")},
       {H_OFFLABEL, wMinus + 6 + wLab + 6 + wPlus}};
   std::vector<std::vector<It>> rows(1);
   float rw = 0;
@@ -783,7 +783,6 @@ void DrawLeft() {
 
   // Chips
   Chip(H_OVERLAY, L"Overlay", IC_OVERLAY, false, false, false);
-  Chip(H_LOCK, L"Lock", IC_LOCK, S.locked, !S.visible, false);
   Chip(H_TRANSLATE, L"Translate", IC_TRANSLATE, S.translate, false, false);
   Chip(H_OFFMINUS, L"−", nullptr, false, false, true);
   Chip(H_OFFPLUS, L"+", nullptr, false, false, true);
@@ -1617,7 +1616,6 @@ void Preview() {
 void TabOverlay() {
   Preview();
   Switch(L"Show overlay", S.visible, [](bool v) { SetVisible(v); }, L"Ctrl+Alt+O");
-  Switch(L"Lock (click-through)", S.locked, [](bool v) { SetLocked(v); }, L"Ctrl+Alt+L. Unlock from the tray icon.");
   Section(L"Presets");
   {
     float x = DX0;
@@ -2115,9 +2113,9 @@ void Click(int id, float x) {
       break;
     case H_OVERLAY:  // switch to the overlay: show it and close this window (freeing its memory)
       if (!S.visible) SetVisible(true);
+      if (S.locked) SetLocked(false);  // unlocked, so its own Lock / Karaoke / Quit buttons can be used
       DestroyWindow(W);
       break;
-    case H_LOCK: if (S.visible) SetLocked(!S.locked); break;
     case H_TRANSLATE: S.translate = !S.translate; LyricsOptionsChanged(); break;
     case H_OFFMINUS: S.offsetMs = std::clamp(S.offsetMs - 100, -10000, 10000); SettingsChanged(true); break;
     case H_OFFPLUS: S.offsetMs = std::clamp(S.offsetMs + 100, -10000, 10000); SettingsChanged(true); break;

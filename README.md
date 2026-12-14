@@ -45,16 +45,19 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 | --- | --- |
 | Buka jendela utama | klik kiri ikon tray, menu → *Show LyricDesk*, atau jalankan `LyricDesk.exe` lagi |
 | Tampilkan / sembunyikan overlay | `Ctrl + Alt + O` |
-| Pindah ke overlay saja | tombol *Overlay* di jendela utama: overlay tampil, jendela utama tertutup |
-| Kunci / buka kunci (click-through) | `Ctrl + Alt + L`, atau tombol gembok di overlay |
+| Pindah ke overlay saja | tombol *Overlay* di jendela utama: overlay tampil tanpa kunci, jendela utama tertutup |
+| Kunci overlay (click-through) | tombol gembok di overlay, atau `Ctrl + Alt + L` |
+| Buka kunci | `Ctrl + Alt + L`, menu tray, atau tombol *Overlay* di jendela utama |
 | Geser overlay | drag di mana saja pada overlay (saat tidak terkunci) |
 | Ubah ukuran | drag tepi atau sudut overlay |
-| Buka menu pengaturan | klik kanan ikon tray, klik kanan overlay, atau tombol ☰ di overlay |
+| Kembali ke jendela utama | tombol *Karaoke* di overlay |
+| Buka menu pengaturan | klik kanan ikon tray atau klik kanan overlay |
 | Kembalikan posisi overlay | menu → *Move overlay to the default place* |
 | Play/pause, next, previous di jendela utama | `Space`, `Ctrl + →`, `Ctrl + ←` |
-| Keluar | menu → *Quit* (menutup jendela utama hanya menyembunyikannya ke tray) |
+| Keluar sepenuhnya | tombol ✕ di overlay, atau menu → *Quit*. Tidak ada yang tersisa berjalan di background. |
+| Tutup jendela utama saja | tombol ✕ di jendela utama (overlay dan tray tetap jalan) |
 
-Tombol ☰, gembok, dan ✕ muncul di pojok kanan atas overlay saat kursor berada di atasnya
+Tombol *Karaoke*, gembok, dan ✕ (Quit) muncul di pojok kanan atas overlay saat kursor berada di atasnya
 (hanya saat overlay tidak terkunci).
 
 ## Pengaturan
@@ -63,7 +66,7 @@ Pengaturan paling mudah diubah di jendela utama → ikon ⚙ (sama seperti versi
 
 - **Lyrics**: tema latar (warna album, gelap, hitam, custom), warna highlight, font, ukuran, ketebalan,
   perataan lirik di jendela utama
-- **Overlay**: preview, tampil/kunci, preset, warna dan transparansi latar, sudut, font, ukuran,
+- **Overlay**: preview, tampil/sembunyi, preset, warna dan transparansi latar, sudut, font, ukuran,
   ketebalan, warna teks, outline, bayangan, perataan, baris berikutnya, judul lagu
 - **Language**: romanisasi dan terjemahan, masing-masing bisa dinyalakan untuk jendela utama
   dan/atau overlay
