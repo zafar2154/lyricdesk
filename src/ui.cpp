@@ -782,7 +782,7 @@ void DrawLeft() {
   Icon(gHasTrack && gPlaying ? IC_PAUSE : IC_PLAY, cx - 15, cy - 15, 30, 24, true, Rgb(0x111111));
 
   // Chips
-  Chip(H_OVERLAY, L"Overlay", IC_OVERLAY, S.visible, false, false);
+  Chip(H_OVERLAY, L"Overlay", IC_OVERLAY, false, false, false);
   Chip(H_LOCK, L"Lock", IC_LOCK, S.locked, !S.visible, false);
   Chip(H_TRANSLATE, L"Translate", IC_TRANSLATE, S.translate, false, false);
   Chip(H_OFFMINUS, L"−", nullptr, false, false, true);
@@ -2113,7 +2113,10 @@ void Click(int id, float x) {
       if (gHasTrack && gTrack.durationMs > 0)
         PlayerCommand("seek", (int64_t)(Clamp01((x - BarR.left) / (BarR.right - BarR.left)) * gTrack.durationMs));
       break;
-    case H_OVERLAY: SetVisible(!S.visible); break;
+    case H_OVERLAY:  // switch to the overlay: show it and close this window (freeing its memory)
+      if (!S.visible) SetVisible(true);
+      DestroyWindow(W);
+      break;
     case H_LOCK: if (S.visible) SetLocked(!S.locked); break;
     case H_TRANSLATE: S.translate = !S.translate; LyricsOptionsChanged(); break;
     case H_OFFMINUS: S.offsetMs = std::clamp(S.offsetMs - 100, -10000, 10000); SettingsChanged(true); break;

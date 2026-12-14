@@ -44,7 +44,8 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 | Aksi | Cara |
 | --- | --- |
 | Buka jendela utama | klik kiri ikon tray, menu → *Show LyricDesk*, atau jalankan `LyricDesk.exe` lagi |
-| Tampilkan / sembunyikan overlay | `Ctrl + Alt + O`, atau tombol *Overlay* di jendela utama |
+| Tampilkan / sembunyikan overlay | `Ctrl + Alt + O` |
+| Pindah ke overlay saja | tombol *Overlay* di jendela utama: overlay tampil, jendela utama tertutup |
 | Kunci / buka kunci (click-through) | `Ctrl + Alt + L`, atau tombol gembok di overlay |
 | Geser overlay | drag di mana saja pada overlay (saat tidak terkunci) |
 | Ubah ukuran | drag tepi atau sudut overlay |
