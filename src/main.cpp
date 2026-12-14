@@ -25,7 +25,7 @@ enum : UINT {
   WM_APP_TRAY,
   WM_APP_SHOW,
 };
-enum { TIMER_FRAME = 1, TIMER_TRIM, TIMER_WATCH, TIMER_SAVE };
+enum { TIMER_FRAME = 1, TIMER_TRIM, TIMER_WATCH, TIMER_SAVE, TIMER_PEEK };
 
 Settings S;
 HINSTANCE gInst;
@@ -121,9 +121,11 @@ static float vDotsX, vDotsY;
 // Mouse
 static bool gHover, gHoverDirty, gTracking, gDrag;
 static int gHoverBtn = -1, gPressBtn = -1, gDragEdge;
+static bool gLockPeek;  // locked, and the cursor is on the lock button: it shows and takes the click that unlocks
 static POINT gDragStart;
 static RECT gDragRect;
 static bool gTimerOn;
+static bool gQuitting;  // no overlay pops up while the app closes the main window to quit
 static UINT gTimerIv;
 
 static void Tick();
@@ -659,28 +661,47 @@ static void RenderBase() {
   memcpy(gBase.data(), gBits, N * 4);
 }
 
-// Hover buttons from the right: 0 quit, 1 lock, 2 "Karaoke" (opens the main window).
-static ComPtr<IDWriteTextLayout> gKaraokeL;
-static float KaraokeW() {
-  if (!gKaraokeL) {
-    ComPtr<IDWriteTextFormat> f;
-    gDW->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
-                          DWRITE_FONT_STRETCH_NORMAL, 12.5f, L"en-us", &f);
-    if (f) gDW->CreateTextLayout(L"Karaoke", 7, f.Get(), 1000, 100, &gKaraokeL);
-  }
-  DWRITE_TEXT_METRICS m{};
-  if (gKaraokeL) gKaraokeL->GetMetrics(&m);
-  return m.width + 22;
+// Hover buttons from the right: 0 quit, 1 lock, 2 karaoke (a microphone; opens the main window).
+static D2D1_RECT_F ButtonRect(int i) {
+  float r = gW / gScale - 4 - 6 - i * 28;
+  return D2D1::RectF(r - 26, 8, r, 34);
 }
 
-static D2D1_RECT_F ButtonRect(int i) {
-  float R = gW / gScale - 4 - 6;
-  if (i < 2) {
-    float r = R - i * 28;
-    return D2D1::RectF(r - 26, 8, r, 34);
+// The microphone's cradle: a half circle under the head, centered on (0, 0).
+static ComPtr<ID2D1PathGeometry> gMicArc;
+static ID2D1PathGeometry* MicArc() {
+  if (gMicArc) return gMicArc.Get();
+  ComPtr<ID2D1GeometrySink> sk;
+  if (FAILED(gD2D->CreatePathGeometry(&gMicArc)) || FAILED(gMicArc->Open(&sk))) return gMicArc.Get();
+  sk->BeginFigure({-6, -2}, D2D1_FIGURE_BEGIN_HOLLOW);
+  sk->AddArc(D2D1::ArcSegment({6, -2}, {6, 6}, 0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+  sk->EndFigure(D2D1_FIGURE_END_OPEN);
+  sk->Close();
+  return gMicArc.Get();
+}
+
+static void DrawButton(int i) {
+  D2D1_RECT_F r = ButtonRect(i);
+  gBrush->SetColor(D2D1::ColorF(0, 0, 0, gHoverBtn == i ? 0.75f : 0.45f));
+  gRT->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), gBrush.Get());
+  float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+  gBrush->SetColor(D2D1::ColorF(1, 1, 1, 1));
+  if (i == 0) {
+    gRT->DrawLine({cx - 4.5f, cy - 4.5f}, {cx + 4.5f, cy + 4.5f}, gBrush.Get(), 1.8f);
+    gRT->DrawLine({cx + 4.5f, cy - 4.5f}, {cx - 4.5f, cy + 4.5f}, gBrush.Get(), 1.8f);
+  } else if (i == 1) {
+    gRT->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 3.5f, cy - 7, cx + 3.5f, cy + 1), 3.5f, 3.5f), gBrush.Get(), 1.8f);
+    gRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 5.5f, cy - 1.5f, cx + 5.5f, cy + 6.5f), 1.5f, 1.5f), gBrush.Get());
+  } else {
+    gRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 3, cy - 8, cx + 3, cy + 1.5f), 3, 3), gBrush.Get());
+    D2D1_MATRIX_3X2_F old;
+    gRT->GetTransform(&old);
+    gRT->SetTransform(D2D1::Matrix3x2F::Translation(cx, cy) * old);
+    gRT->DrawGeometry(MicArc(), gBrush.Get(), 1.6f);
+    gRT->SetTransform(old);
+    gRT->DrawLine({cx, cy + 4}, {cx, cy + 7.5f}, gBrush.Get(), 1.6f);
+    gRT->DrawLine({cx - 3.5f, cy + 7.5f}, {cx + 3.5f, cy + 7.5f}, gBrush.Get(), 1.6f);
   }
-  float r = R - 56;
-  return D2D1::RectF(r - KaraokeW(), 8, r, 34);
 }
 
 static void DrawHover() {
@@ -688,25 +709,7 @@ static void DrawHover() {
   gBrush->SetColor(D2D1::ColorF(1, 1, 1, 0.25f));
   gRT->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4.5f, 4.5f, Wd - 4.5f, Hd - 4.5f), (float)S.radius, (float)S.radius),
                             gBrush.Get(), 1);
-  // Buttons from the right: quit, lock, Karaoke.
-  for (int i = 0; i < 3; i++) {
-    D2D1_RECT_F r = ButtonRect(i);
-    gBrush->SetColor(D2D1::ColorF(0, 0, 0, gHoverBtn == i ? 0.75f : 0.45f));
-    gRT->FillRoundedRectangle(D2D1::RoundedRect(r, 8, 8), gBrush.Get());
-    float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-    gBrush->SetColor(D2D1::ColorF(1, 1, 1, 1));
-    if (i == 0) {
-      gRT->DrawLine({cx - 4.5f, cy - 4.5f}, {cx + 4.5f, cy + 4.5f}, gBrush.Get(), 1.8f);
-      gRT->DrawLine({cx + 4.5f, cy - 4.5f}, {cx - 4.5f, cy + 4.5f}, gBrush.Get(), 1.8f);
-    } else if (i == 1) {
-      gRT->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 3.5f, cy - 7, cx + 3.5f, cy + 1), 3.5f, 3.5f), gBrush.Get(), 1.8f);
-      gRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - 5.5f, cy - 1.5f, cx + 5.5f, cy + 6.5f), 1.5f, 1.5f), gBrush.Get());
-    } else if (gKaraokeL) {
-      DWRITE_TEXT_METRICS m{};
-      gKaraokeL->GetMetrics(&m);
-      gRT->DrawTextLayout({cx - m.width / 2, cy - m.height / 2}, gKaraokeL.Get(), gBrush.Get());
-    }
-  }
+  for (int i = 0; i < 3; i++) DrawButton(i);
 }
 
 // Draws the animated part over the cached base and shows it. Skips the work when nothing changed.
@@ -752,6 +755,7 @@ static void Paint(int64_t lp, bool force) {
     DrawDots(Clamp01((float)((lp - start) / std::max(1.0, end - start - 400))), gPlaying, nullptr);
   }
   if (gHover && !S.locked) DrawHover();
+  else if (gLockPeek) DrawButton(1);  // locked: only the lock button, while the cursor is on it
   gRT->EndDraw();
 
   POINT dst{gX, gY}, src{0, 0};
@@ -760,8 +764,11 @@ static void Paint(int64_t lp, bool force) {
   UpdateLayeredWindow(gOv, nullptr, &dst, &sz, gMemDC, &src, 0, &bf, ULW_ALPHA);
 }
 
+// The overlay and the main window take turns: the overlay shows only while it is on and the main window is closed.
+bool OverlayOn() { return S.visible && !UiIsOpen(); }
+
 static void UpdateTimer() {
-  bool need = gOv && S.visible && gHasTrack && gPlaying && !gLines.empty();
+  bool need = gOv && OverlayOn() && gHasTrack && gPlaying && !gLines.empty();
   UINT iv = S.fps >= 60 ? 15 : 33;
   if (need && (!gTimerOn || gTimerIv != iv)) {
     SetTimer(gMain, TIMER_FRAME, iv, nullptr);
@@ -771,10 +778,18 @@ static void UpdateTimer() {
     KillTimer(gMain, TIMER_FRAME);
     gTimerOn = false;
   }
+  // Locked, the overlay gets no mouse messages: watch the cursor to show the lock button when it is on it.
+  static bool peekOn;
+  bool peek = gOv && S.locked && OverlayOn();
+  if (peek != peekOn) {
+    peekOn = peek;
+    if (peek) SetTimer(gMain, TIMER_PEEK, 100, nullptr);
+    else KillTimer(gMain, TIMER_PEEK);
+  }
 }
 
 static void Tick() {
-  if (gOv && S.visible) {
+  if (gOv && OverlayOn()) {
     int64_t lp = Pos();
     if (!gLines.empty()) {
       int idx = FindActive(lp);
@@ -843,9 +858,9 @@ static void SaveBounds() {
 }
 
 static int ButtonAt(POINT p) {
-  if (S.locked) return -1;
   float x = p.x / gScale, y = p.y / gScale;
   for (int i = 0; i < 3; i++) {
+    if (S.locked && i != 1) continue;  // locked: only the lock button, which unlocks
     D2D1_RECT_F r = ButtonRect(i);
     if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
   }
@@ -865,8 +880,27 @@ static int EdgeAt(POINT p) {
 static void ApplyLockStyle() {
   if (!gOv) return;
   LONG_PTR ex = GetWindowLongPtrW(gOv, GWL_EXSTYLE);
-  ex = S.locked ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+  ex = S.locked && !gLockPeek ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
   SetWindowLongPtrW(gOv, GWL_EXSTYLE, ex);
+}
+
+// Locked: while the cursor is on the lock button, the overlay stops being click-through and shows that button.
+static void CheckLockPeek() {
+  bool peek = false;
+  if (gOv && S.locked && OverlayOn() && !gDrag) {
+    POINT c;
+    GetCursorPos(&c);
+    c.x -= gX;
+    c.y -= gY;
+    peek = ButtonAt(c) == 1;
+  }
+  if (peek == gLockPeek) return;
+  gLockPeek = peek;
+  ApplyLockStyle();
+  if (!peek) gHover = false;
+  gHoverBtn = peek ? 1 : -1;
+  gHoverDirty = true;
+  Paint(Pos(), false);
 }
 
 static void DoDrag() {
@@ -934,6 +968,7 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
       POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
       gPressBtn = ButtonAt(p);
+      if (gPressBtn < 0 && S.locked) return 0;  // locked: only the lock button can be clicked
       if (gPressBtn < 0) {
         gDragEdge = EdgeAt(p);
         gDrag = true;
@@ -953,7 +988,7 @@ static LRESULT CALLBACK OverlayProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       if (dragged) SaveBounds();
       if (pressed >= 0 && ButtonAt(p) == pressed) {
         if (pressed == 0) QuitApp();
-        else if (pressed == 1) SetLocked(true);
+        else if (pressed == 1) SetLocked(!S.locked);
         else UiOpen();
       }
       return 0;
@@ -984,19 +1019,27 @@ static void CreateOverlay() {
   gScale = GetDpiForWindow(gOv) / 96.f;
 }
 
-void SetVisible(bool v) {
-  S.visible = v;
-  if (v) {
+// Shows or hides the overlay window to match OverlayOn().
+void OverlayRefresh() {
+  if (OverlayOn() && !gQuitting) {
     if (!gOv) CreateOverlay();
-    gDirty = true;
-    Tick();
-    ShowWindow(gOv, SW_SHOWNOACTIVATE);
-  } else if (gOv) {
+    if (!IsWindowVisible(gOv)) {
+      gDirty = true;
+      Tick();
+      ShowWindow(gOv, SW_SHOWNOACTIVATE);
+    }
+  } else if (gOv && IsWindowVisible(gOv)) {
     ShowWindow(gOv, SW_HIDE);
     FreeSurface();
     gHover = false;
   }
   UpdateTimer();
+}
+
+void SetVisible(bool v) {
+  S.visible = v;
+  if (v) UiCloseSoon();  // showing the overlay closes the main window; the overlay appears once it is gone
+  OverlayRefresh();
   Save();
   TrimMemory();
   UiOnSettings();
@@ -1004,6 +1047,7 @@ void SetVisible(bool v) {
 
 void SetLocked(bool v) {
   S.locked = v;
+  gLockPeek = false;
   gHover = false;
   ApplyLockStyle();
   Changed();
@@ -1136,6 +1180,7 @@ void RetryExtras() {
 }
 
 void QuitApp() {
+  gQuitting = true;
   UiClose();
   PostQuitMessage(0);
 }
@@ -1155,8 +1200,8 @@ void ShowMenu() {
     Add(m, ID_RETRY, L"⚠ " + Widen(e) + L"  — retry");
   }
   Sep(m);
-  Add(m, ID_SHOW, L"Show overlay\tCtrl+Alt+O", S.visible);
-  Add(m, ID_LOCK, L"Lock overlay (click-through)\tCtrl+Alt+L", S.locked, S.visible);
+  Add(m, ID_SHOW, L"Show overlay\tCtrl+Alt+O", OverlayOn());
+  Add(m, ID_LOCK, L"Lock overlay (click-through)\tCtrl+Alt+L", S.locked, OverlayOn());
   Add(m, ID_OVSETTINGS, L"Overlay settings…");
   Add(m, ID_RESETPOS, L"Move overlay to the default place");
   Sep(m);
@@ -1240,7 +1285,7 @@ void ShowMenu() {
   if (cmd == ID_OPENUI) { UiOpen(); cmd = 0; }
   else if (cmd == ID_SETTINGS) { UiOpen(L"lyrics"); cmd = 0; }
   else if (cmd == ID_OVSETTINGS) { UiOpen(L"overlay"); cmd = 0; }
-  else if (cmd == ID_SHOW) { SetVisible(!S.visible); cmd = 0; }
+  else if (cmd == ID_SHOW) { SetVisible(!OverlayOn()); cmd = 0; }
   else if (cmd == ID_LOCK) { SetLocked(!S.locked); cmd = 0; }
   else if (cmd == ID_RESETPOS) { ResetOverlayPosition(); cmd = 0; }
   else if (cmd == ID_FONT) { if (!PickFont(S.font, &S.fontSize, S.fontWeight, nullptr)) cmd = 0; }
@@ -1416,14 +1461,15 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       UiOpen();
       return 0;
     case WM_HOTKEY:
-      if (wp == 1) SetVisible(!S.visible);
-      else if (wp == 2 && S.visible) SetLocked(!S.locked);
+      if (wp == 1) SetVisible(!OverlayOn());
+      else if (wp == 2 && OverlayOn()) SetLocked(!S.locked);
       return 0;
     case WM_TIMER:
       if (wp == TIMER_FRAME) Tick();
       else if (wp == TIMER_TRIM) { TrimMemory(); SetTimer(gMain, TIMER_TRIM, 5000, nullptr); }
       else if (wp == TIMER_WATCH) CheckIniChanged();
       else if (wp == TIMER_SAVE) { KillTimer(gMain, TIMER_SAVE); Save(); }
+      else if (wp == TIMER_PEEK) CheckLockPeek();
       return 0;
     case WM_DESTROY:
       PostQuitMessage(0);
@@ -1478,13 +1524,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
   RegisterHotKey(gMain, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'O');
   RegisterHotKey(gMain, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'L');
 
-  if (S.visible) SetVisible(true);
   MediaStart(gMain, WM_APP_MEDIA);
   SetTimer(gMain, TIMER_TRIM, 5000, nullptr);
   SetTimer(gMain, TIMER_WATCH, 2000, nullptr);
   // Started by hand: show the main window. Started with Windows (--tray): only the overlay and tray icon.
   if (AutoStartOn()) SetAutoStart(true);  // refreshes an older entry that lacks --tray
   if (!wcsstr(GetCommandLineW(), L"--tray")) UiOpen();
+  OverlayRefresh();  // only when the main window did not open
 
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -1492,6 +1538,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     DispatchMessageW(&msg);
   }
   Shell_NotifyIconW(NIM_DELETE, &gNid);
+  gQuitting = true;
   UiClose();
   Save();
   ExitProcess(0);  // background threads may be waiting on the network

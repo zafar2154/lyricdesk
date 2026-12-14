@@ -32,7 +32,7 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 ## Download
 
 1. Ambil `LyricDesk.exe` dari halaman [**Releases**](../../releases).
-2. Jalankan. Jendela utama, overlay, dan ikon LyricDesk di system tray muncul.
+2. Jalankan. Jendela utama dan ikon LyricDesk di system tray muncul.
    Kalau LyricDesk start bersama Windows, yang muncul hanya overlay dan ikon tray.
 3. Buka **Spotify desktop** dan putar lagu.
 
@@ -44,21 +44,24 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 | Aksi | Cara |
 | --- | --- |
 | Buka jendela utama | klik kiri ikon tray, menu → *Show LyricDesk*, atau jalankan `LyricDesk.exe` lagi |
-| Tampilkan / sembunyikan overlay | `Ctrl + Alt + O` |
+| Tampilkan / sembunyikan overlay | `Ctrl + Alt + O` (menampilkan overlay menutup jendela utama) |
 | Pindah ke overlay saja | tombol *Overlay* di jendela utama: overlay tampil tanpa kunci, jendela utama tertutup |
 | Kunci overlay (click-through) | tombol gembok di overlay, atau `Ctrl + Alt + L` |
-| Buka kunci | `Ctrl + Alt + L`, menu tray, atau tombol *Overlay* di jendela utama |
+| Buka kunci | arahkan kursor ke posisi gembok di overlay lalu klik gemboknya, `Ctrl + Alt + L`, menu tray, atau tombol *Overlay* di jendela utama |
 | Geser overlay | drag di mana saja pada overlay (saat tidak terkunci) |
 | Ubah ukuran | drag tepi atau sudut overlay |
-| Kembali ke jendela utama | tombol *Karaoke* di overlay |
+| Kembali ke jendela utama | tombol mikrofon (karaoke) di overlay |
 | Buka menu pengaturan | klik kanan ikon tray atau klik kanan overlay |
 | Kembalikan posisi overlay | menu → *Move overlay to the default place* |
 | Play/pause, next, previous di jendela utama | `Space`, `Ctrl + →`, `Ctrl + ←` |
 | Keluar sepenuhnya | tombol ✕ di overlay, atau menu → *Quit*. Tidak ada yang tersisa berjalan di background. |
-| Tutup jendela utama saja | tombol ✕ di jendela utama (overlay dan tray tetap jalan) |
+| Tutup jendela utama saja | tombol ✕ di jendela utama (overlay muncul kembali, tray tetap jalan) |
 
-Tombol *Karaoke*, gembok, dan ✕ (Quit) muncul di pojok kanan atas overlay saat kursor berada di atasnya
-(hanya saat overlay tidak terkunci).
+Jendela utama dan overlay bergantian: selama jendela utama terbuka, overlay disembunyikan;
+saat overlay ditampilkan, jendela utama ditutup.
+
+Tombol mikrofon (karaoke), gembok, dan ✕ (Quit) muncul di pojok kanan atas overlay saat kursor berada di atasnya.
+Saat overlay terkunci, hanya gembok yang muncul, dan hanya ketika kursor tepat di posisinya; klik untuk membuka kunci.
 
 ## Pengaturan
 

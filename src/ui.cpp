@@ -2349,6 +2349,7 @@ LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       FreeAll();
       MediaWantArt(false);
       W = nullptr;
+      OverlayRefresh();  // the overlay comes back if it is on
       SettingsChanged(true);
       Closing = false;
       TrimMemory();
@@ -2394,6 +2395,7 @@ void UiOpen(const wchar_t* tab) {
       FreeAll();
       return;
     }
+    OverlayRefresh();  // the overlay hides while the main window is open
     BOOL dark = TRUE;
     DwmSetWindowAttribute(W, 20 /*DWMWA_USE_IMMERSIVE_DARK_MODE*/, &dark, sizeof(dark));
     int corner = 2;  // DWMWCP_ROUND
@@ -2451,6 +2453,10 @@ void UiOpen(const wchar_t* tab) {
 
 void UiClose() {
   if (W) DestroyWindow(W);
+}
+
+void UiCloseSoon() {
+  if (W) PostMessageW(W, WM_CLOSE, 0, 0);
 }
 
 void UiOnTrack() {

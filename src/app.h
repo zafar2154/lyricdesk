@@ -50,7 +50,9 @@ std::vector<DLine> BuildDisplay(bool forOverlay);
 // Plain-lyrics rows (text, sub, tr) for the main window.
 std::vector<DLine> BuildPlain();
 
-void SetVisible(bool v);
+void SetVisible(bool v);   // on: also closes the main window
+bool OverlayOn();          // switched on and the main window is closed
+void OverlayRefresh();     // shows or hides the overlay to match OverlayOn()
 void SetLocked(bool v);
 void SettingsChanged(bool saveNow);  // redraws everything; saves now or shortly after
 void LyricsOptionsChanged();         // romanization/translation options changed
@@ -68,6 +70,7 @@ void QuitApp();
 // Main window (ui.cpp)
 void UiOpen(const wchar_t* settingsTab = nullptr);  // tab: lyrics | overlay | language | general
 void UiClose();
+void UiCloseSoon();  // closes the main window from the message loop (safe inside its own handlers)
 bool UiIsOpen();
 void UiOnTrack();
 void UiOnPlayback();
