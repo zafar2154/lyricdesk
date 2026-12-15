@@ -54,8 +54,8 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 | Buka menu pengaturan | klik kanan ikon tray atau klik kanan overlay |
 | Kembalikan posisi overlay | menu → *Move overlay to the default place* |
 | Play/pause, next, previous di jendela utama | `Space`, `Ctrl + →`, `Ctrl + ←` |
-| Keluar sepenuhnya | tombol ✕ di overlay, atau menu → *Quit*. Tidak ada yang tersisa berjalan di background. |
-| Tutup jendela utama saja | tombol ✕ di jendela utama (overlay muncul kembali, tray tetap jalan) |
+| Keluar sepenuhnya | tombol ✕ di overlay atau di jendela utama, atau menu → *Quit*. Tidak ada yang tersisa berjalan di background. |
+| Pindah dari jendela utama ke overlay | tombol *Overlay* di jendela utama (jendela utama tertutup, overlay muncul) |
 
 Jendela utama dan overlay bergantian: selama jendela utama terbuka, overlay disembunyikan;
 saat overlay ditampilkan, jendela utama ditutup.

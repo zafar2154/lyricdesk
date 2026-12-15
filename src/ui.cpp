@@ -24,6 +24,7 @@ const wchar_t* kClass = L"LyricDeskWindow";
 const wchar_t* kUi = L"Segoe UI Variable Display";
 const float kBar = 40;  // title bar height (DIP)
 enum { TIMER_ANIM = 1 };
+const UINT WM_UI_CLOSE = WM_APP + 100;  // closes only the main window (WM_CLOSE quits the app)
 
 // ---------------- Small helpers ----------------
 
@@ -1708,7 +1709,7 @@ void TabLanguage() {
 
 void RenderDrawer();
 void TabGeneral() {
-  Note(L"LyricDesk keeps running in the tray. Closing this window frees the memory it used; the overlay keeps working.", 12);
+  Note(L"Closing this window quits LyricDesk, overlay and tray icon included. To keep the lyrics on screen, switch to the overlay instead.", 12);
   DY += 6;
   Seg(L"Animation frame rate", {L"30 fps (light)", L"60 fps (smooth)"}, S.fps >= 60 ? 1 : 0, [](int i) { S.fps = i ? 60 : 30; Changed(); });
   DY -= 5;
@@ -2103,7 +2104,7 @@ void Click(int id, float x) {
     case H_SETTINGS: OpenDrawer(!DrawerOpen); break;
     case H_MIN: ShowWindow(W, SW_MINIMIZE); break;
     case H_MAX: ShowWindow(W, IsZoomed(W) ? SW_RESTORE : SW_MAXIMIZE); break;
-    case H_CLOSE: DestroyWindow(W); break;
+    case H_CLOSE: QuitApp(); break;  // closing the main window quits the whole app, like the overlay's ✕
     case H_PREV: PlayerCommand("previous"); break;
     case H_PLAY: PlayerCommand("toggle"); break;
     case H_NEXT: PlayerCommand("next"); break;
@@ -2340,7 +2341,10 @@ LRESULT CALLBACK Proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
       if (wp == TIMER_ANIM) Frame();
       return 0;
-    case WM_CLOSE:
+    case WM_CLOSE:  // ✕, Alt+F4 or the taskbar: quit the whole app
+      QuitApp();
+      return 0;
+    case WM_UI_CLOSE:  // the app closes only this window (switching to the overlay)
       DestroyWindow(h);
       return 0;
     case WM_DESTROY:
@@ -2456,7 +2460,7 @@ void UiClose() {
 }
 
 void UiCloseSoon() {
-  if (W) PostMessageW(W, WM_CLOSE, 0, 0);
+  if (W) PostMessageW(W, WM_UI_CLOSE, 0, 0);
 }
 
 void UiOnTrack() {
