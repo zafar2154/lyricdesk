@@ -57,6 +57,102 @@ static const Json* PickBest(const Json& results, int durationSec) {
   return bestSynced ? bestSynced : bestPlain;
 }
 
+// ---------------- Consensus timing ----------------
+// LRCLIB often holds several uploads of one song, and one of them can be
+// shifted by seconds (made for another release, or just badly timed). /get may
+// return exactly that one, so its timing is checked against the others.
+
+static bool ReadTime(const std::wstring& s, size_t& i, wchar_t open, wchar_t close, int& ms);
+
+// Line start times keyed by "normalized text#occurrence".
+static std::vector<std::pair<std::wstring, int>> Cues(const std::string& lrc) {
+  std::vector<std::pair<std::wstring, int>> out;
+  std::wstring s = Widen(lrc);
+  size_t a = 0;
+  while (a < s.size()) {
+    size_t b = s.find(L'\n', a);
+    if (b == std::wstring::npos) b = s.size();
+    std::wstring line = s.substr(a, b - a);
+    a = b + 1;
+    size_t i = 0;
+    std::vector<int> times;
+    int ms;
+    while (ReadTime(line, i, L'[', L']', ms)) times.push_back(ms);
+    std::wstring key;
+    for (; i < line.size(); i++) {
+      if (line[i] == L'<') {  // skip word tags
+        size_t k = i;
+        if (ReadTime(line, k, L'<', L'>', ms)) { i = k - 1; continue; }
+      }
+      if (std::iswalnum(line[i])) key += (wchar_t)std::towlower(line[i]);
+    }
+    if (key.empty()) continue;
+    for (int t : times) out.push_back({key, t});
+  }
+  std::stable_sort(out.begin(), out.end(), [](auto& x, auto& y) { return x.second < y.second; });
+  std::vector<std::pair<std::wstring, int>> keyed;
+  keyed.reserve(out.size());
+  for (auto& c : out) {
+    int n = 0;
+    for (auto& k : keyed)
+      if (k.first.compare(0, c.first.size(), c.first) == 0 && k.first.size() > c.first.size() &&
+          k.first[c.first.size()] == L'#')
+        n++;
+    keyed.push_back({c.first + L"#" + std::to_wstring(n), c.second});
+  }
+  return keyed;
+}
+
+// Median shift of b against a over the lines they share; false if too few match.
+static bool Shift(const std::vector<std::pair<std::wstring, int>>& a,
+                  const std::vector<std::pair<std::wstring, int>>& b, int& out) {
+  std::vector<int> d;
+  for (auto& x : a)
+    for (auto& y : b)
+      if (x.first == y.first) { d.push_back(y.second - x.second); break; }
+  if (d.size() < 4 || d.size() * 2 < std::min(a.size(), b.size())) return false;
+  std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+  out = d[d.size() / 2];
+  return true;
+}
+
+// The candidate whose timing most others agree with (within 400 ms). `prefer`
+// wins unless a clearly larger group disagrees with it.
+static const Json* Consensus(const std::vector<const Json*>& cands, const Json* prefer) {
+  constexpr int kAgree = 400;
+  std::vector<std::vector<std::pair<std::wstring, int>>> cues;
+  for (const Json* c : cands) cues.push_back(Cues((*c)["syncedLyrics"].s));
+  size_t n = cands.size(), best = SIZE_MAX, pi = SIZE_MAX;
+  std::vector<int> agree(n, 0);
+  for (size_t i = 0; i < n; i++) {
+    if (cands[i] == prefer) pi = i;
+    for (size_t j = 0; j < n; j++) {
+      int d;
+      if (i != j && Shift(cues[i], cues[j], d) && std::abs(d) <= kAgree) agree[i]++;
+    }
+    if (best == SIZE_MAX || agree[i] > agree[best]) best = i;
+  }
+  if (pi == SIZE_MAX || best == SIZE_MAX) return best == SIZE_MAX ? prefer : cands[best];
+  int d;
+  bool sameAsBest = pi == best || (Shift(cues[pi], cues[best], d) && std::abs(d) <= kAgree);
+  if (sameAsBest || agree[best] < 2 || agree[best] <= agree[pi]) return prefer;
+  return cands[best];
+}
+
+// `prefer` checked against the synced search results of the same length.
+static const Json* PickConsensus(const Json& results, int durationSec, const Json* prefer) {
+  std::vector<const Json*> c;
+  if (prefer) c.push_back(prefer);
+  for (const Json& r : results.items) {
+    if (c.size() >= 16) break;
+    if (!HasSynced(r)) continue;
+    if (durationSec && !(r["duration"].IsNum() && std::fabs(r["duration"].n - durationSec) <= 2)) continue;
+    if (prefer && r["id"].IsNum() && (*prefer)["id"].IsNum() && r["id"].n == (*prefer)["id"].n) continue;
+    c.push_back(&r);
+  }
+  return c.size() < 3 ? prefer : Consensus(c, prefer);
+}
+
 LyricsResult FetchLyrics(const TrackInfo& t) {
   LyricsResult res;
   std::string title = Narrow(t.title);
@@ -73,6 +169,11 @@ LyricsResult FetchLyrics(const TrackInfo& t) {
     anyOk = true;
     if (j.type == Json::Obj) rec = j;
   }
+  if (rec.type == Json::Obj && HasSynced(rec) && Lrclib(L"/search", {{"track_name", title}, {"artist_name", artist}}, j) &&
+      j.type == Json::Arr) {
+    const Json* pick = PickConsensus(j, durationSec, &rec);
+    if (pick != &rec) { Json chosen = *pick; rec = std::move(chosen); }
+  }
   if (!(rec.type == Json::Obj && (HasSynced(rec) || IsInstr(rec)))) {
     std::wstring cleaned = CleanTitle(t.title);
     std::vector<std::vector<std::pair<const char*, std::string>>> queries;
@@ -83,6 +184,7 @@ LyricsResult FetchLyrics(const TrackInfo& t) {
       if (!Lrclib(L"/search", q, j)) continue;
       anyOk = true;
       const Json* best = j.type == Json::Arr ? PickBest(j, durationSec) : nullptr;
+      if (best && HasSynced(*best)) best = PickConsensus(j, durationSec, best);
       if (best && (HasSynced(*best) || IsInstr(*best))) { rec = *best; break; }
       if (best && rec.type != Json::Obj) rec = *best;
     }
