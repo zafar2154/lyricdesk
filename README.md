@@ -16,9 +16,9 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
   Bisa ditampilkan di bawah lirik asli atau menggantikannya.
 - **Terjemahan** ke 22 bahasa, tampil di bawah tiap baris
 - **Animasi mengikuti lirik**: di overlay, baris berikutnya membesar dan naik ke tempat baris aktif seperti
-  daftar yang menggulir, sementara baris lama naik dan memudar. Di overlay dan jendela utama, kata yang sudah
-  dinyanyikan terangkat sedikit dan nada panjang diberi pendar lembut. Animasi pergantian baris mengikuti
-  setelan *Animation effects* Windows.
+  daftar yang menggulir, sementara baris lama naik dan memudar. Di overlay dan jendela utama, hanya kata yang
+  sedang dinyanyikan yang melompat sekali dengan halus lalu kembali ke tempatnya, dan nada panjang diberi pendar.
+  Animasi pergantian baris mengikuti setelan *Animation effects* Windows.
 - **Bisa diatur**: 6 preset, font, ukuran, ketebalan, perataan, warna, transparansi latar,
   outline, bayangan, sudut, baris berikutnya, judul lagu
 - **Click-through**: overlay bisa dikunci supaya klik tembus ke jendela di belakangnya

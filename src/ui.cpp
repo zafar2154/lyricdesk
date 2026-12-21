@@ -1039,10 +1039,10 @@ void DrawLine(int i, bool active) {
           brush = WG[k].Get();
         }
         fill[k] = brush;
-        if (k < L.line.words.size()) WordMotion(L.line.words[k], p, std::max(2.f, Fs * 0.05f), rise[k], glow[k]);
+        if (k < L.line.words.size()) WordMotion(L.line.words[k], LastLp, std::max(4.f, Fs * 0.14f), rise[k], glow[k]);
       }
       DrawRisingWords(RT.Get(), L.main.Get(), {tx, ty}, L.boxes, fill.data(), rise.data(), glow.data(), Rgb(S.mainSung, a),
-                      std::max(3.f, Fs * 0.12f), 0, {}, B.Get());
+                      std::max(4.f, Fs * 0.16f), 0, {}, B.Get());
     } else {
       bool past = Active >= 0 && i < Active;
       B->SetColor(active || past ? Rgb(S.mainSung, a) : White(0.38f * a));
@@ -1131,6 +1131,7 @@ bool UpdateWords() {
     float f = Clamp01((float)(LastLp - w.start) / (float)std::max(1, w.end - w.start));
     float p = std::round((f * 106 - 6) * 2) / 2;
     if (WP[i] != p) { WP[i] = p; changed = true; }
+    if (LastLp >= w.start && LastLp < w.start + WordHopMs(w)) changed = true;  // hopping
   }
   return changed;
 }

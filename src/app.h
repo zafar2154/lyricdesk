@@ -4,6 +4,7 @@
 #include "lyrics.h"
 #include "settings.h"
 
+#include <algorithm>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
@@ -46,10 +47,14 @@ extern std::wstring gArtKey;       // track key the art belongs to
 int64_t ClockPosition();  // playback position in ms (without the sync offset)
 void PlayerCommand(const char* cmd, int64_t arg = 0);  // toggle | next | previous | seek
 
-// Karaoke words that rise as they are sung, and glow on long notes (overlay and main window).
+// Karaoke words that hop as they are sung, and glow on long notes (overlay and main window).
 struct WordRect { UINT32 pos, len; float left, top, width, height; };  // a word's range and box in its layout
-// How far word `w` has risen (0..lift) and how much it glows (0..1) at fill p (-6..100, see the karaoke code).
-void WordMotion(const Word& w, float p, float lift, float& rise, float& glow);
+// One smooth hop, up and back down: height 0..1 over t = 0..1, 0 outside.
+float Hop(float t);
+// How long word `w` hops when its singing starts (then it rests in place): its own length, 220..500 ms.
+inline int WordHopMs(const Word& w) { return std::clamp(w.end - w.start, 220, 500); }
+// How high word `w` hops (0..lift) and how much it glows (0..1) at lyric time lp.
+void WordMotion(const Word& w, int64_t lp, float lift, float& rise, float& glow);
 // Draws `layout` at `at`: word i in fill[i], raised by rise[i], with a glow of glowColor where glow[i] > 0 and,
 // when outline > 0, an outline. `tmp` is a scratch brush. Leaves drawing effects set on the layout.
 void DrawRisingWords(ID2D1RenderTarget* rt, IDWriteTextLayout* layout, D2D1_POINT_2F at, const std::vector<WordRect>& boxes,

@@ -806,17 +806,25 @@ void DrawRisingWords(ID2D1RenderTarget* rt, IDWriteTextLayout* layout, D2D1_POIN
   };
   static const float D8[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7f, 0.7f}, {-0.7f, 0.7f}, {0.7f, -0.7f}, {-0.7f, -0.7f}};
 
-  // 1. A soft glow around held words: three rings of faint copies.
+  // 1. A soft glow around held words: four rings of faint copies.
   bool anyGlow = false;
   for (size_t i = 0; i < n; i++) anyGlow |= glow[i] > 0.01f;
-  if (anyGlow) {
-    layout->SetDrawingEffect(tmp, {0, all});
+  ComPtr<ID2D1SolidColorBrush> none;  // the other words: their copies would be cut off by the clip
+  if (anyGlow) rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0, 0), &none);
+  if (none) {
     for (size_t i = 0; i < n; i++) {
       if (glow[i] <= 0.01f) continue;
+      layout->SetDrawingEffect(none.Get(), {0, all});
+      layout->SetDrawingEffect(tmp, {boxes[i].pos, boxes[i].len});
       clip(i, i + 1, rise[i], glowR * 1.5f);
-      for (float ring : {1.f, 0.6f, 0.3f}) {
-        tmp->SetColor(D2D1::ColorF(glowColor.r, glowColor.g, glowColor.b, glowColor.a * glow[i] * (0.13f - ring * 0.07f)));
-        for (auto& d : D8) rt->DrawTextLayout({at.x + d[0] * glowR * ring, at.y - rise[i] + d[1] * glowR * ring}, layout, tmp);
+      for (float ring : {1.f, 0.7f, 0.45f, 0.2f}) {  // outer rings: 16 directions, so they blur instead of doubling
+        bool wide = ring > 0.5f;
+        float a = glowColor.a * glow[i] * (0.11f - ring * 0.06f) * (wide ? 0.6f : 1.f);
+        tmp->SetColor(D2D1::ColorF(glowColor.r, glowColor.g, glowColor.b, a));
+        for (int k = 0; k < (wide ? 16 : 8); k++) {
+          float ang = k * (wide ? 0.3927f : 0.7854f) + ring;
+          rt->DrawTextLayout({at.x + std::cos(ang) * glowR * ring, at.y - rise[i] + std::sin(ang) * glowR * ring}, layout, tmp);
+        }
       }
       rt->PopAxisAlignedClip();
     }
@@ -841,12 +849,17 @@ void DrawRisingWords(ID2D1RenderTarget* rt, IDWriteTextLayout* layout, D2D1_POIN
   }
 }
 
-void WordMotion(const Word& w, float p, float lift, float& rise, float& glow) {
-  float f = Clamp01(p / 100);
-  float e = 1 - (1 - f) * (1 - f);
-  rise = std::round(lift * e * 4) / 4;  // quarter pixels: fewer redraws, no visible steps
-  float held = Clamp01((w.end - w.start - 450) / 700.f);  // only long notes glow
-  glow = held * std::sin(3.14159265f * f);
+float Hop(float t) {
+  if (t <= 0 || t >= 1) return 0;
+  return 0.5f - 0.5f * std::cos(6.2831853f * t);  // eases in and out at both ends: no jolt
+}
+
+void WordMotion(const Word& w, int64_t lp, float lift, float& rise, float& glow) {
+  // Only the word being sung hops: a short word's hop ends by the time the next one starts.
+  rise = std::round(lift * Hop((float)(lp - w.start) / WordHopMs(w)) * 4) / 4;  // quarter pixels: fewer redraws
+  float f = Clamp01((float)(lp - w.start) / (float)std::max(1, w.end - w.start));
+  float held = Clamp01((w.end - w.start - 350) / 600.f);  // only long notes glow
+  glow = held * std::min(1.f, 1.6f * std::sin(3.14159265f * f));
 }
 
 // Karaoke progress of the current line, in half percents per word. True when it changed since the last frame.
@@ -859,6 +872,7 @@ static bool UpdateProgress(int64_t lp) {
       float f = Clamp01((float)(lp - w.start) / (float)std::max(1, w.end - w.start));
       float p = std::round((f * 106 - 6) * 2) / 2;
       if (vP[i] != p) { vP[i] = p; changed = true; }
+      if (lp >= w.start && lp < w.start + WordHopMs(w)) changed = true;  // hopping
     }
   } else if (vKind == CUR_DOTS && gPlaying) {
     changed = true;  // breathing dots
@@ -873,7 +887,7 @@ static void DrawLive(int64_t lp) {
     std::vector<ID2D1Brush*> fill(n);
     std::vector<float> rise(n), glow(n);
     const Line* l = gActive >= 0 ? &gLines[gActive].line : nullptr;
-    float lift = std::max(2.f, S.fontSize * 0.05f);
+    float lift = std::max(4.f, S.fontSize * 0.14f);
     for (size_t i = 0; i < n; i++) {
       const WordRect& b = vBoxes[i];
       float p = vP[i];
@@ -886,10 +900,10 @@ static void DrawLive(int64_t lp) {
         vGrad[i]->SetEndPoint({x0 + std::max(0.5f, b.width * 0.06f), 0});
         fill[i] = vGrad[i].Get();
       }
-      if (l && i < l->words.size()) WordMotion(l->words[i], p, lift, rise[i], glow[i]);
+      if (l && i < l->words.size()) WordMotion(l->words[i], lp, lift, rise[i], glow[i]);
     }
     DrawRisingWords(gRT.Get(), vCur.layout.Get(), {vCur.x, vCur.y}, vBoxes, fill.data(), rise.data(), glow.data(),
-                    Rgb(S.sungColor, 1), std::max(3.f, S.fontSize * 0.12f), (float)S.outline, Rgb(S.outlineColor, 1), gBrush.Get());
+                    Rgb(S.sungColor, 1), std::max(4.f, S.fontSize * 0.16f), (float)S.outline, Rgb(S.outlineColor, 1), gBrush.Get());
   } else if (vKind == CUR_DOTS) {
     const DLine* l = gActive >= 0 ? &gLines[gActive] : nullptr;
     double start = l ? l->line.time : 0, end = l ? l->line.end : (gLines.empty() ? 1 : gLines[0].line.time);
