@@ -147,13 +147,12 @@ int Hover = -1, Press = -1;
 bool LastPlaying;
 
 // Lyrics
-struct WBox { UINT32 pos, len; float left, width; };
 struct ULine {
   Line line;
   std::wstring sub, tr;
   ComPtr<IDWriteTextLayout> main, subL, trL;
   float mainH = 0, subH = 0, trH = 0, top = 0, h = 0;
-  std::vector<WBox> boxes;
+  std::vector<WordRect> boxes;
   float a = -1, s = 0.97f;  // animated opacity and scale
 };
 enum { M_MSG, M_SYNCED, M_PLAIN };
@@ -843,7 +842,7 @@ void LayoutLines() {
     std::wstring text;
     if (Mode == M_SYNCED && !L.line.words.empty()) {
       for (auto& w : L.line.words) {
-        L.boxes.push_back({(UINT32)text.size(), (UINT32)w.text.size(), 0, 0});
+        L.boxes.push_back({(UINT32)text.size(), (UINT32)w.text.size(), 0, 0, 0, 0});
         text += w.text;
       }
     } else {
@@ -859,6 +858,8 @@ void LayoutLines() {
       if (SUCCEEDED(L.main->HitTestTextRange(b.pos, b.len, 0, 0, m.data(), n, &n))) {
         b.left = m[0].left;
         b.width = m[0].width;
+        b.top = m[0].top;
+        b.height = m[0].height;
       }
     }
     if (!L.sub.empty()) {
@@ -1020,8 +1021,11 @@ void DrawLine(int i, bool active) {
     if (active && !L.boxes.empty()) {
       SungB->SetColor(Rgb(S.mainSung, a));
       UnsungB->SetColor(White(0.38f * a));
-      for (size_t k = 0; k < L.boxes.size() && k < WP.size(); k++) {
-        const WBox& b = L.boxes[k];
+      size_t n = std::min(L.boxes.size(), WP.size());
+      std::vector<ID2D1Brush*> fill(L.boxes.size(), UnsungB.Get());
+      std::vector<float> rise(L.boxes.size()), glow(L.boxes.size());
+      for (size_t k = 0; k < n; k++) {
+        const WordRect& b = L.boxes[k];
         float p = WP[k];
         ID2D1Brush* brush;
         if (p >= 100) brush = SungB.Get();
@@ -1034,9 +1038,11 @@ void DrawLine(int i, bool active) {
           WG[k]->SetOpacity(a);
           brush = WG[k].Get();
         }
-        L.main->SetDrawingEffect(brush, {b.pos, b.len});
+        fill[k] = brush;
+        if (k < L.line.words.size()) WordMotion(L.line.words[k], p, std::max(2.f, Fs * 0.05f), rise[k], glow[k]);
       }
-      RT->DrawTextLayout({tx, ty}, L.main.Get(), UnsungB.Get());
+      DrawRisingWords(RT.Get(), L.main.Get(), {tx, ty}, L.boxes, fill.data(), rise.data(), glow.data(), Rgb(S.mainSung, a),
+                      std::max(3.f, Fs * 0.12f), 0, {}, B.Get());
     } else {
       bool past = Active >= 0 && i < Active;
       B->SetColor(active || past ? Rgb(S.mainSung, a) : White(0.38f * a));

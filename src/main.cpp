@@ -123,6 +123,15 @@ static HBITMAP gDib, gOldBmp;
 static uint32_t* gBits;
 static int gDibW, gDibH;
 static std::vector<uint32_t> gBase;  // background + shadow + outline + static texts, reused every frame
+static std::vector<uint32_t> gText;  // the same without the background, for line-change animations
+// Line-change animation: the old lines move up and fade out while the new ones rise into place.
+// gOld (the old lines, fully sung) and gScratch exist only while it runs.
+static std::vector<uint32_t> gOld, gScratch;
+static bool gAnim;
+static ULONGLONG gAnimStart;
+static const float kAnimMs = 450;
+static float gOldNextY;            // where the old "next" line was (DIP), or -1
+static std::wstring gOldNextText;  // and what it said
 static int gX, gY, gW, gH;           // overlay window, physical pixels
 static float gScale = 1;
 
@@ -133,13 +142,13 @@ struct Item {
   bool on = false;
 };
 enum { CUR_MSG, CUR_KARAOKE, CUR_DOTS };
-struct WordBox { UINT32 pos, len; float left, width; };
 static Item vTitle, vCur, vSub, vTr, vNext;
 static int vKind = CUR_MSG;
-static std::vector<WordBox> vBoxes;
+static std::vector<WordRect> vBoxes;
 static std::vector<float> vP;
 static std::vector<ComPtr<ID2D1LinearGradientBrush>> vGrad;
 static float vDotsX, vDotsY;
+static std::wstring vNextText;  // the line vNext shows
 
 // Mouse
 static bool gHover, gHoverDirty, gTracking, gDrag;
@@ -434,6 +443,7 @@ static std::wstring MessageText() {
 
 static void BuildView() {
   vTitle = vCur = vSub = vTr = vNext = Item();
+  vNextText.clear();
   vBoxes.clear();
   vP.clear();
   vGrad.clear();
@@ -465,7 +475,7 @@ static void BuildView() {
       vKind = CUR_KARAOKE;
       std::wstring text;
       for (auto& w : l->line.words) {
-        vBoxes.push_back({(UINT32)text.size(), (UINT32)w.text.size(), 0, 0});
+        vBoxes.push_back({(UINT32)text.size(), (UINT32)w.text.size(), 0, 0, 0, 0});
         text += w.text;
       }
       vCur = MakeItem(text, size, wt, true, left, maxW, size * 1.2f, unsung);
@@ -477,6 +487,8 @@ static void BuildView() {
         if (SUCCEEDED(vCur.layout->HitTestTextRange(b.pos, b.len, 0, 0, m.data(), n, &n))) {
           b.left = m[0].left;
           b.width = m[0].width;
+          b.top = m[0].top;
+          b.height = m[0].height;
         }
       }
       vP.assign(vBoxes.size(), -1000);
@@ -487,8 +499,9 @@ static void BuildView() {
     if (S.showNext) {
       size_t n = gActive + 1;
       while (n < gLines.size() && gLines[n].line.interlude) n++;
-      if (n < gLines.size() && !gLines[n].line.text.empty())
-        vNext = MakeItem(gLines[n].line.text, size * 0.6f, wt, false, left, maxW, size * 0.6f * 1.25f, next);
+      if (n < gLines.size() && !gLines[n].line.text.empty()) vNextText = gLines[n].line.text;
+      if (!vNextText.empty())
+        vNext = MakeItem(vNextText, size * 0.6f, wt, false, left, maxW, size * 0.6f * 1.25f, next);
     }
   } else {
     vKind = CUR_MSG;
@@ -534,6 +547,10 @@ static void FreeSurface() {
   gBits = nullptr;
   gDibW = gDibH = 0;
   std::vector<uint32_t>().swap(gBase);
+  std::vector<uint32_t>().swap(gText);
+  std::vector<uint32_t>().swap(gOld);
+  std::vector<uint32_t>().swap(gScratch);
+  gAnim = false;
   vTitle = vCur = vSub = vTr = vNext = Item();
   std::vector<ComPtr<ID2D1LinearGradientBrush>>().swap(vGrad);
 }
@@ -558,6 +575,7 @@ static bool EnsureSurface() {
   RECT rc{0, 0, gW, gH};
   gRT->BindDC(gMemDC, &rc);
   gBase.assign((size_t)gW * gH, 0);
+  gText.assign((size_t)gW * gH, 0);
   return true;
 }
 
@@ -614,19 +632,52 @@ static void BlurAlpha(std::vector<uint8_t>& a, int W, int H, float sigma) {
   }
 }
 
-static void DrawAllText(ID2D1SolidColorBrush* b, float dx, float dy) {
+static void DrawAllText(ID2D1SolidColorBrush* b, float dx, float dy, bool withKaraoke = true) {
   DrawItem(vTitle, b, dx, dy);
-  if (vKind != CUR_DOTS) DrawItem(vCur, b, dx, dy);
+  if (vKind == CUR_MSG || (vKind == CUR_KARAOKE && withKaraoke)) DrawItem(vCur, b, dx, dy);
   DrawItem(vSub, b, dx, dy);
   DrawItem(vTr, b, dx, dy);
   DrawItem(vNext, b, dx, dy);
+}
+
+// The overlay's background. Unlocked, every pixel gets alpha 1/255 so the whole overlay can be grabbed.
+static void DrawBackground() {
+  std::fill(gBits, gBits + (size_t)gW * gH, S.locked ? 0u : 0x01000000u);
+  if (S.bgOpacity > 0) {
+    float Wd = gW / gScale, Hd = gH / gScale;
+    gRT->BeginDraw();
+    gBrush->SetColor(Rgb(S.bgColor, S.bgOpacity / 100.f));
+    gRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4, 4, Wd - 4, Hd - 4), (float)S.radius, (float)S.radius),
+                              gBrush.Get());
+    gRT->EndDraw();
+  }
+}
+
+// Draws a premultiplied layer over the surface ("over"), moved down by dy pixels, with opacity a (0-256);
+// only its first `rows` rows.
+static void BlendLayer(const std::vector<uint32_t>& layer, int dy, int a, int rows = INT_MAX) {
+  if (a <= 0 || layer.size() != (size_t)gW * gH) return;
+  for (int y = std::max(0, dy); y < std::min(gH, std::min(gH, rows) + dy); y++) {
+    const uint32_t* src = &layer[(size_t)(y - dy) * gW];
+    uint32_t* dst = gBits + (size_t)y * gW;
+    for (int x = 0; x < gW; x++) {
+      uint32_t p = src[x];
+      if (!p) continue;
+      uint32_t sa = ((p >> 24) * a) >> 8;
+      uint32_t inv = 255 - sa, d = dst[x];
+      uint32_t ra = sa + ((d >> 24) * inv) / 255;
+      uint32_t rr = ((((p >> 16) & 255) * a) >> 8) + (((d >> 16) & 255) * inv) / 255;
+      uint32_t rg = ((((p >> 8) & 255) * a) >> 8) + (((d >> 8) & 255) * inv) / 255;
+      uint32_t rb = (((p & 255) * a) >> 8) + ((d & 255) * inv) / 255;
+      dst[x] = (std::min(ra, 255u) << 24) | (std::min(rr, 255u) << 16) | (std::min(rg, 255u) << 8) | std::min(rb, 255u);
+    }
+  }
 }
 
 // Everything that stays the same while one lyric line is showing.
 static void RenderBase() {
   if (!EnsureSurface()) return;
   size_t N = (size_t)gW * gH;
-  float Wd = gW / gScale, Hd = gH / gScale;
 
   // 1. Soft shadow: blur of the text shapes.
   std::vector<uint8_t> shadow;
@@ -642,42 +693,23 @@ static void RenderBase() {
     BlurAlpha(shadow, gW, gH, (2 + S.shadow / 8.f) / 2 * gScale);
   }
 
-  // 2. Background. Unlocked, every pixel gets alpha 1/255 so the whole overlay can be grabbed.
-  std::fill(gBits, gBits + N, S.locked ? 0u : 0x01000000u);
-  if (S.bgOpacity > 0) {
-    gRT->BeginDraw();
-    gBrush->SetColor(Rgb(S.bgColor, S.bgOpacity / 100.f));
-    gRT->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4, 4, Wd - 4, Hd - 4), (float)S.radius, (float)S.radius),
-                              gBrush.Get());
-    gRT->EndDraw();
-  }
-
-  // 3. Shadow on top of the background (premultiplied "over").
+  // 2. Text layer on transparent: the shadow, then outline and the texts that don't animate.
+  std::fill(gBits, gBits + N, 0u);
   if (!shadow.empty()) {
     int dy = (int)std::lround(2 * gScale);
     float k = S.shadow / 100.f;
     for (int y = dy; y < gH; y++) {
       const uint8_t* src = &shadow[(size_t)(y - dy) * gW];
       uint32_t* dst = gBits + (size_t)y * gW;
-      for (int x = 0; x < gW; x++) {
-        int a = (int)(src[x] * k);
-        if (a <= 0) continue;
-        uint32_t d = dst[x];
-        int inv = 255 - a;
-        uint32_t da = ((d >> 24) * inv) / 255 + a;
-        uint32_t dr = (((d >> 16) & 255) * inv) / 255, dg = (((d >> 8) & 255) * inv) / 255, db = ((d & 255) * inv) / 255;
-        dst[x] = (da << 24) | (dr << 16) | (dg << 8) | db;
-      }
+      for (int x = 0; x < gW; x++) dst[x] = (uint32_t)(src[x] * k) << 24;
     }
   }
-
-  // 4. Outline (the text drawn around itself) and the texts that don't animate.
   gRT->BeginDraw();
   if (S.outline > 0) {
     static const float D8[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7f, 0.7f}, {-0.7f, 0.7f}, {0.7f, -0.7f}, {-0.7f, -0.7f}};
     int nd = S.outline <= 1 ? 4 : 8;
     gBrush->SetColor(Rgb(S.outlineColor, 1));
-    for (int i = 0; i < nd; i++) DrawAllText(gBrush.Get(), D8[i][0] * S.outline, D8[i][1] * S.outline);
+    for (int i = 0; i < nd; i++) DrawAllText(gBrush.Get(), D8[i][0] * S.outline, D8[i][1] * S.outline, false);
   }
   for (Item* it : {&vTitle, &vSub, &vTr, &vNext}) {
     if (!it->on) continue;
@@ -689,6 +721,11 @@ static void RenderBase() {
     DrawItem(vCur, gBrush.Get());
   }
   gRT->EndDraw();
+  memcpy(gText.data(), gBits, N * 4);
+
+  // 3. Background with the text layer over it.
+  DrawBackground();
+  BlendLayer(gText, 0, 256);
   memcpy(gBase.data(), gBits, N * 4);
 }
 
@@ -743,11 +780,78 @@ static void DrawHover() {
   for (int i = 0; i < 3; i++) DrawButton(i);
 }
 
-// Draws the animated part over the cached base and shows it. Skips the work when nothing changed.
-static void Paint(int64_t lp, bool force) {
-  if (!gDib || gBase.empty()) return;
-  bool changed = force || gHoverDirty;
-  gHoverDirty = false;
+// ---------------- Rising words (overlay and main window) ----------------
+
+void DrawRisingWords(ID2D1RenderTarget* rt, IDWriteTextLayout* layout, D2D1_POINT_2F at, const std::vector<WordRect>& boxes,
+                     ID2D1Brush* const* fill, const float* rise, const float* glow, D2D1_COLOR_F glowColor, float glowR,
+                     float outline, D2D1_COLOR_F outlineColor, ID2D1SolidColorBrush* tmp) {
+  size_t n = boxes.size();
+  if (!n) return;
+  UINT32 all = boxes.back().pos + boxes.back().len;
+  // Runs of neighbouring words on one row at the same height: drawn with one clip each.
+  struct Run { size_t a, b; float rise; };
+  std::vector<Run> runs;
+  for (size_t i = 0; i < n; i++) {
+    if (!runs.empty() && std::fabs(boxes[i].top - boxes[runs.back().a].top) < 0.5f &&
+        std::fabs(rise[i] - runs.back().rise) < 0.01f)
+      runs.back().b = i + 1;
+    else
+      runs.push_back({i, i + 1, rise[i]});
+  }
+  auto clip = [&](size_t a, size_t b, float r, float pad) {
+    const WordRect &f = boxes[a], &l = boxes[b - 1];
+    rt->PushAxisAlignedClip(D2D1::RectF(at.x + f.left - pad, at.y + f.top - r - pad, at.x + l.left + l.width + pad,
+                                        at.y + f.top + f.height + pad),
+                            D2D1_ANTIALIAS_MODE_ALIASED);
+  };
+  static const float D8[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7f, 0.7f}, {-0.7f, 0.7f}, {0.7f, -0.7f}, {-0.7f, -0.7f}};
+
+  // 1. A soft glow around held words: three rings of faint copies.
+  bool anyGlow = false;
+  for (size_t i = 0; i < n; i++) anyGlow |= glow[i] > 0.01f;
+  if (anyGlow) {
+    layout->SetDrawingEffect(tmp, {0, all});
+    for (size_t i = 0; i < n; i++) {
+      if (glow[i] <= 0.01f) continue;
+      clip(i, i + 1, rise[i], glowR * 1.5f);
+      for (float ring : {1.f, 0.6f, 0.3f}) {
+        tmp->SetColor(D2D1::ColorF(glowColor.r, glowColor.g, glowColor.b, glowColor.a * glow[i] * (0.13f - ring * 0.07f)));
+        for (auto& d : D8) rt->DrawTextLayout({at.x + d[0] * glowR * ring, at.y - rise[i] + d[1] * glowR * ring}, layout, tmp);
+      }
+      rt->PopAxisAlignedClip();
+    }
+  }
+  // 2. Outline.
+  if (outline > 0) {
+    layout->SetDrawingEffect(tmp, {0, all});
+    tmp->SetColor(outlineColor);
+    int nd = outline <= 1 ? 4 : 8;
+    for (auto& r : runs) {
+      clip(r.a, r.b, r.rise, outline);
+      for (int k = 0; k < nd; k++) rt->DrawTextLayout({at.x + D8[k][0] * outline, at.y - r.rise + D8[k][1] * outline}, layout, tmp);
+      rt->PopAxisAlignedClip();
+    }
+  }
+  // 3. The words.
+  for (size_t i = 0; i < n; i++) layout->SetDrawingEffect(fill[i], {boxes[i].pos, boxes[i].len});
+  for (auto& r : runs) {
+    clip(r.a, r.b, r.rise, 0);
+    rt->DrawTextLayout({at.x, at.y - r.rise}, layout, tmp);
+    rt->PopAxisAlignedClip();
+  }
+}
+
+void WordMotion(const Word& w, float p, float lift, float& rise, float& glow) {
+  float f = Clamp01(p / 100);
+  float e = 1 - (1 - f) * (1 - f);
+  rise = std::round(lift * e * 4) / 4;  // quarter pixels: fewer redraws, no visible steps
+  float held = Clamp01((w.end - w.start - 450) / 700.f);  // only long notes glow
+  glow = held * std::sin(3.14159265f * f);
+}
+
+// Karaoke progress of the current line, in half percents per word. True when it changed since the last frame.
+static bool UpdateProgress(int64_t lp) {
+  bool changed = false;
   if (vKind == CUR_KARAOKE && gActive >= 0) {
     const Line& l = gLines[gActive].line;
     for (size_t i = 0; i < vBoxes.size() && i < l.words.size(); i++) {
@@ -759,31 +863,151 @@ static void Paint(int64_t lp, bool force) {
   } else if (vKind == CUR_DOTS && gPlaying) {
     changed = true;  // breathing dots
   }
-  if (!changed) return;
+  return changed;
+}
 
-  memcpy(gBits, gBase.data(), gBase.size() * 4);
-  gRT->BeginDraw();
+// The parts that change every frame: the karaoke fill or the interlude dots (inside BeginDraw/EndDraw).
+static void DrawLive(int64_t lp) {
   if (vKind == CUR_KARAOKE) {
-    for (size_t i = 0; i < vBoxes.size(); i++) {
-      const WordBox& b = vBoxes[i];
+    size_t n = vBoxes.size();
+    std::vector<ID2D1Brush*> fill(n);
+    std::vector<float> rise(n), glow(n);
+    const Line* l = gActive >= 0 ? &gLines[gActive].line : nullptr;
+    float lift = std::max(2.f, S.fontSize * 0.05f);
+    for (size_t i = 0; i < n; i++) {
+      const WordRect& b = vBoxes[i];
       float p = vP[i];
-      ID2D1Brush* brush;
-      if (p >= 100) brush = gSungB.Get();
-      else if (p <= -6) brush = gUnsungB.Get();
+      if (p >= 100) fill[i] = gSungB.Get();
+      else if (p <= -6) fill[i] = gUnsungB.Get();
       else {
         if (!vGrad[i]) gRT->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties({0, 0}, {1, 0}), gStops.Get(), &vGrad[i]);
         float x0 = vCur.x + b.left + b.width * p / 100;
         vGrad[i]->SetStartPoint({x0, 0});
         vGrad[i]->SetEndPoint({x0 + std::max(0.5f, b.width * 0.06f), 0});
-        brush = vGrad[i].Get();
+        fill[i] = vGrad[i].Get();
       }
-      vCur.layout->SetDrawingEffect(brush, {b.pos, b.len});
+      if (l && i < l->words.size()) WordMotion(l->words[i], p, lift, rise[i], glow[i]);
     }
-    DrawItem(vCur, gUnsungB.Get());
+    DrawRisingWords(gRT.Get(), vCur.layout.Get(), {vCur.x, vCur.y}, vBoxes, fill.data(), rise.data(), glow.data(),
+                    Rgb(S.sungColor, 1), std::max(3.f, S.fontSize * 0.12f), (float)S.outline, Rgb(S.outlineColor, 1), gBrush.Get());
   } else if (vKind == CUR_DOTS) {
     const DLine* l = gActive >= 0 ? &gLines[gActive] : nullptr;
     double start = l ? l->line.time : 0, end = l ? l->line.end : (gLines.empty() ? 1 : gLines[0].line.time);
     DrawDots(Clamp01((float)((lp - start) / std::max(1.0, end - start - 400))), gPlaying, nullptr);
+  }
+}
+
+static bool AnimationsOn() {
+  BOOL on = TRUE;
+  SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);  // Windows: Accessibility > Animation effects
+  return on != FALSE;
+}
+
+// Called before the view moves on to the next line: keeps the lines on screen now (fully drawn) to animate out.
+static void StartLineAnimation(int64_t lp) {
+  if (!gDib || gText.size() != (size_t)gW * gH) return;
+  memcpy(gBits, gText.data(), gText.size() * 4);
+  UpdateProgress(lp);
+  gRT->BeginDraw();
+  DrawLive(lp);
+  gRT->EndDraw();
+  gOld.assign(gBits, gBits + gText.size());
+  gOldNextY = vNext.on ? vNext.y : -1;
+  gOldNextText = vNext.on ? vNextText : L"";
+  gAnim = true;
+  gAnimStart = GetTickCount64();
+}
+
+// Draws `layer` over the surface scaled by s around x = ax, with its row srcY landing on row dstY (opacity a, 0-256).
+// Rows above `top` are left out on both sides (the song title stays put).
+static void BlendLayerScaled(const std::vector<uint32_t>& layer, float s, float ax, float srcY, float dstY, int a, int top) {
+  if (a <= 0 || s <= 0.01f || layer.size() != (size_t)gW * gH) return;
+  int y0 = std::max(top, (int)std::floor(dstY + (top - srcY) * s));
+  int y1 = std::min(gH, (int)std::ceil(dstY + (gH - srcY) * s));
+  float inv = 1 / s;
+  for (int y = y0; y < y1; y++) {
+    float sy = srcY + (y + 0.5f - dstY) * inv - 0.5f;
+    int iy = (int)std::floor(sy);
+    float fy = sy - iy;
+    if (iy < top - 1 || iy >= gH) continue;
+    uint32_t* dst = gBits + (size_t)y * gW;
+    int x0 = std::max(0, (int)std::floor(ax + (0 - ax) * s)), x1 = std::min(gW, (int)std::ceil(ax + (gW - ax) * s));
+    for (int x = x0; x < x1; x++) {
+      float sx = ax + (x + 0.5f - ax) * inv - 0.5f;
+      int ix = (int)std::floor(sx);
+      float fx = sx - ix;
+      uint32_t c[4] = {0, 0, 0, 0};
+      for (int k = 0; k < 4; k++) {
+        int px = ix + (k & 1), py = iy + (k >> 1);
+        if (px >= 0 && px < gW && py >= top && py < gH) c[k] = layer[(size_t)py * gW + px];
+      }
+      if (!(c[0] | c[1] | c[2] | c[3])) continue;
+      float w[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
+      float ch[4] = {0, 0, 0, 0};  // b g r a
+      for (int k = 0; k < 4; k++)
+        for (int j = 0; j < 4; j++) ch[j] += ((c[k] >> (8 * j)) & 255) * w[k];
+      float m = a / 256.f;
+      uint32_t sa = (uint32_t)(ch[3] * m + 0.5f);
+      if (!sa) continue;
+      uint32_t ia = 255 - std::min(sa, 255u), d = dst[x], out = 0;
+      for (int j = 0; j < 4; j++) {
+        uint32_t v = (uint32_t)(ch[j] * m + 0.5f) + (((d >> (8 * j)) & 255) * ia) / 255;
+        out |= std::min(v, 255u) << (8 * j);
+      }
+      dst[x] = out;
+    }
+  }
+}
+
+static float EaseOut(float t) { return 1 - (1 - t) * (1 - t) * (1 - t); }
+
+// Draws the animated part over the cached base and shows it. Skips the work when nothing changed.
+static void Paint(int64_t lp, bool force) {
+  if (!gDib || gBase.empty()) return;
+  bool changed = force || gHoverDirty;
+  gHoverDirty = false;
+  if (UpdateProgress(lp)) changed = true;
+  float t = 1;
+  if (gAnim) {
+    t = (GetTickCount64() - gAnimStart) / kAnimMs;
+    if (t >= 1) {  // done: back to the cached base
+      gAnim = false;
+      std::vector<uint32_t>().swap(gOld);
+      std::vector<uint32_t>().swap(gScratch);
+    }
+    changed = true;
+  }
+  if (!changed) return;
+
+  size_t N = (size_t)gW * gH;
+  if (gAnim) {
+    // New lines: the text layer plus this frame's karaoke. Like a scrolling list, the old "next" line grows into
+    // the current line's place while the old lines move up and fade.
+    memcpy(gBits, gText.data(), N * 4);
+    gRT->BeginDraw();
+    DrawLive(lp);
+    gRT->EndDraw();
+    gScratch.assign(gBits, gBits + N);
+    float e = EaseOut(Clamp01(t));
+    float curY = vCur.y, fromY, s0;
+    bool grows = vKind == CUR_KARAOKE && gOldNextY >= 0 && gActive >= 0 && gLines[gActive].line.text == gOldNextText;
+    if (grows) { fromY = gOldNextY; s0 = 0.6f; }  // the next line is drawn at 0.6 of the size
+    else { fromY = curY + S.fontSize * 0.9f; s0 = 0.92f; }
+    float Wd = gW / gScale;
+    float ax = (S.align == 0 ? 26 : S.align == 2 ? Wd - 26 : Wd / 2) * gScale;
+    int top = 0;  // the title stays put: rows above the gap under it are not moved
+    if (vTitle.on) top = (int)((vTitle.y + vTitle.h + std::max(0.f, curY - vTitle.y - vTitle.h) / 2) * gScale);
+    DrawBackground();
+    if (top > 0) BlendLayer(gText, 0, 256, top);
+    BlendLayerScaled(gOld, 1, ax, (float)top, top + (curY - fromY) * e * gScale, (int)(256 * Clamp01(1 - t / 0.32f)), top);
+    float sc = s0 + (1 - s0) * e;
+    BlendLayerScaled(gScratch, sc, ax, curY * gScale, (fromY + (curY - fromY) * e) * gScale,
+                     (int)(256 * Clamp01(t / 0.3f)), top);
+    gRT->BeginDraw();
+  } else {
+    memcpy(gBits, gBase.data(), N * 4);
+    gRT->BeginDraw();
+    DrawLive(lp);
   }
   if (gHover && !S.locked) DrawHover();
   else if (gLockPeek) DrawButton(1);  // locked: only the lock button, while the cursor is on it
@@ -799,8 +1023,8 @@ static void Paint(int64_t lp, bool force) {
 bool OverlayOn() { return S.visible && !UiIsOpen(); }
 
 static void UpdateTimer() {
-  bool need = gOv && OverlayOn() && gHasTrack && gPlaying && !gLines.empty();
-  UINT iv = S.fps >= 60 ? 15 : 33;
+  bool need = gOv && OverlayOn() && ((gHasTrack && gPlaying && !gLines.empty()) || gAnim);
+  UINT iv = S.fps >= 60 || gAnim ? 15 : 33;  // line animations always run at 60 fps
   if (need && (!gTimerOn || gTimerIv != iv)) {
     SetTimer(gMain, TIMER_FRAME, iv, nullptr);
     gTimerOn = true;
@@ -824,7 +1048,13 @@ static void Tick() {
     int64_t lp = Pos();
     if (!gLines.empty()) {
       int idx = FindActive(lp);
-      if (idx != gActive) { gActive = idx; gDirty = true; }
+      if (idx != gActive) {
+        // Moving on by a line or two while playing animates; a seek, new track or settings change doesn't.
+        if (gPlaying && !gDirty && gActive >= -1 && idx > gActive && idx - gActive <= 2 && AnimationsOn())
+          StartLineAnimation(lp);
+        gActive = idx;
+        gDirty = true;
+      }
     }
     if (gDirty || !gDib) {
       gDirty = false;
