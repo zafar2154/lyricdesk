@@ -11,7 +11,7 @@ utama dibuka. Begitu jendela utama ditutup, memory-nya dikembalikan.
 ## Fitur
 
 - **Lirik sinkron** dari [LRCLIB](https://lrclib.net), dengan isian karaoke per kata
-  (timing per kata asli kalau tersedia, kalau tidak diperkirakan dari panjang kata)
+  (timing per kata asli kalau tersedia, kalau tidak diperkirakan dari jumlah suku kata dan tempo lagunya)
 - **Romanisasi**: Korea (dikerjakan offline di PC), Jepang, China, dan aksara lain.
   Bisa ditampilkan di bawah lirik asli atau menggantikannya.
 - **Terjemahan** ke 22 bahasa, tampil di bawah tiap baris

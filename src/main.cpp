@@ -44,23 +44,46 @@ std::vector<uint8_t> gArt;
 std::wstring gArtKey;
 static int64_t gProgress = 0, gReceivedAt = 0, gLocalCmdAt = 0;
 
-// Interpolates the position between samples; only re-anchors on noticeable drift, so lyrics don't jitter.
+// Interpolates the position between samples. Small drift is absorbed smoothly by running up to 12% faster or
+// slower until it is gone (lyrics never jump or go backwards); a seek, pause or new track re-anchors at once.
+// On pause Spotify reports a position about 0.3 s behind where playback stopped (and resumes from where it
+// stopped), so a small step back at pause is ignored instead of moving the lyrics back.
 struct Clock {
   int64_t base = 0, at = 0, duration = 0;
+  int64_t slew = 0;  // correction (ms) still to be absorbed after `at`
+  int64_t holdServer = -1, holdPos = 0;  // paused: Spotify's paused position and the position we keep instead
   bool playing = false;
   std::wstring id;
   int64_t Position() const {
-    int64_t p = base + (playing ? NowMs() - at : 0);
+    int64_t p = base;
+    if (playing) {
+      int64_t e = NowMs() - at;
+      int64_t k = e * 12 / 100;
+      p += e + (slew > 0 ? std::min(slew, k) : std::max(slew, -k));
+    }
     if (duration) p = std::min(p, duration);
     return std::max<int64_t>(0, p);
   }
   void Sync() {
-    if (!gHasTrack) { id.clear(); playing = false; return; }
-    int64_t server = gProgress + (gPlaying ? NowMs() - gReceivedAt : 0);
-    if (gTrack.key != id || gPlaying != playing || std::llabs(server - Position()) > 350) {
+    if (!gHasTrack) { id.clear(); playing = false; slew = 0; holdServer = -1; return; }
+    int64_t now = NowMs();
+    int64_t server = gProgress + (gPlaying ? now - gReceivedAt : 0);
+    int64_t cur = Position();
+    int64_t drift = server - cur;
+    bool sameTrack = gTrack.key == id;
+    if (!gPlaying && sameTrack && drift < 0 && drift > -800) { holdServer = server; holdPos = cur; }
+    else if (gPlaying || server != holdServer || !sameTrack) holdServer = -1;
+    if (holdServer >= 0) {
+      base = holdPos;
+      slew = 0;
+    } else if (!sameTrack || gPlaying != playing || !gPlaying || std::llabs(drift) > 1200) {
       base = server;
-      at = NowMs();
+      slew = 0;
+    } else {
+      base = cur;
+      slew = std::llabs(drift) > 20 ? drift : 0;
     }
+    at = now;
     playing = gPlaying;
     id = gTrack.key;
     duration = gTrack.durationMs;
@@ -317,10 +340,18 @@ static void OnMedia(MediaSample* d) {
   bool same = gHasTrack && gTrack.key == t.key;
   // Right after a play/pause, Windows may still report the old state for a moment.
   if (same && NowMs() - gLocalCmdAt < 1500 && d->lastUpdated <= gLocalCmdAt) return;
+  // Spotify reports a pause or resume before it updates the timeline: until the timeline catches up,
+  // carry on from the current position instead of from the old report (which would jump back or ahead).
+  static int64_t sUpd = -1;
+  static bool sUpdPlaying = false;
+  bool stale = same && d->lastUpdated == sUpd && d->playing != sUpdPlaying;
+  if (!stale) { sUpd = d->lastUpdated; sUpdPlaying = d->playing; }
+  int64_t cur = gClock.Position();
   gHasTrack = true;
   gPlaying = d->playing;
-  gProgress = d->positionMs + (d->playing && d->lastUpdated ? std::max<int64_t>(0, d->now - d->lastUpdated) : 0);
-  gReceivedAt = d->now;
+  gProgress = stale ? cur
+                    : d->positionMs + (d->playing && d->lastUpdated ? std::max<int64_t>(0, d->now - d->lastUpdated) : 0);
+  gReceivedAt = stale ? NowMs() : d->now;
   if (!same) {
     gTrack = t;
     OnTrackChanged();

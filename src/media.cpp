@@ -48,22 +48,73 @@ static std::vector<uint8_t> ReadThumbnail(const GlobalSystemMediaTransportContro
   return out;
 }
 
+// Spotify's session events wake the reader at once, so a seek, pause or new track is seen right away
+// instead of at the next poll. Polling stays as the fallback.
+struct Watch {
+  GlobalSystemMediaTransportControlsSession s{nullptr};
+  std::wstring id;
+  winrt::event_token tl{}, pb{}, mp{};
+  void Stop() {
+    if (s) {
+      try {
+        s.TimelinePropertiesChanged(tl);
+        s.PlaybackInfoChanged(pb);
+        s.MediaPropertiesChanged(mp);
+      } catch (...) {
+      }
+    }
+    s = nullptr;
+    id.clear();
+  }
+  void Follow(const GlobalSystemMediaTransportControlsSession& n) {
+    std::wstring nid = n ? std::wstring(n.SourceAppUserModelId().c_str()) : std::wstring();
+    if (s && n && nid == id) return;
+    Stop();
+    if (!n) return;
+    try {
+      tl = n.TimelinePropertiesChanged([](auto&&, auto&&) { SetEvent(sWake); });
+      pb = n.PlaybackInfoChanged([](auto&&, auto&&) { SetEvent(sWake); });
+      mp = n.MediaPropertiesChanged([](auto&&, auto&&) { SetEvent(sWake); });
+      s = n;
+      id = nid;
+    } catch (...) {
+      Stop();
+    }
+  }
+};
+
 static void Run() {
   winrt::init_apartment(winrt::apartment_type::multi_threaded);
   GlobalSystemMediaTransportControlsSessionManager mgr{nullptr};
+  winrt::event_token sessionsTok{};
+  std::atomic<bool> sessionsChanged{false};
+  Watch watch;
+  int64_t lastPoll = 0;
   std::wstring lastKey;
   int seenPolls = 0;
   bool artDone = false;
   for (;;) {
+    // Bursts of events are read together, at most about 12 times a second.
+    int64_t since = NowMs() - lastPoll;
+    if (since >= 0 && since < 80) Sleep((DWORD)(80 - since));
+    lastPoll = NowMs();
     auto* smp = new MediaSample();
     try {
-      if (!mgr) mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+      if (!mgr) {
+        mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
+        sessionsTok = mgr.SessionsChanged([&sessionsChanged](auto&&, auto&&) {
+          sessionsChanged = true;
+          SetEvent(sWake);
+        });
+      }
       std::deque<std::string> cmds;
       {
         std::lock_guard<std::mutex> lock(sMu);
         cmds.swap(sCmds);
       }
       auto s = FindSpotify(mgr);
+      if (sessionsChanged.exchange(false)) watch.Stop();  // Spotify may have restarted: listen to the new session
+      watch.Follow(s);
       for (auto& cmd : cmds) {
         if (!s) break;
         try {
@@ -101,10 +152,14 @@ static void Run() {
     } catch (const winrt::hresult_error& e) {
       smp->ok = false;
       smp->error = e.message().c_str();
+      watch.Stop();
+      if (mgr) try { mgr.SessionsChanged(sessionsTok); } catch (...) {}
       mgr = nullptr;
     } catch (...) {
       smp->ok = false;
       smp->error = L"Unknown error";
+      watch.Stop();
+      if (mgr) try { mgr.SessionsChanged(sessionsTok); } catch (...) {}
       mgr = nullptr;
     }
     smp->now = NowMs();

@@ -196,7 +196,46 @@ static std::vector<std::wstring> SplitWords(const std::wstring& text) {
   return out;
 }
 
-static std::vector<Word> BuildWords(const RawLine& l, int lineEnd) {
+// Rough syllable count of one word: sung time follows syllables much more than letters
+// ("strength" is one, "idea" three). Each CJK character or Hangul block is a syllable.
+static int Syllables(const std::wstring& word) {
+  static const wchar_t* vowels = L"aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýÿāăąēĕėęěīĭįōŏőœūŭůűų"
+                                 L"аеёиоуыэюяєіїαεηιουωάέήίόύώ";
+  int syl = 0, letters = 0;
+  bool prevVowel = false;
+  for (wchar_t c : word) {
+    if ((c >= 0xAC00 && c <= 0xD7A3) || IsCjk(c)) { syl++; prevVowel = false; continue; }
+    if (!iswalnum(c)) { prevVowel = false; continue; }
+    letters++;
+    bool v = wcschr(vowels, (wchar_t)towlower(c)) != nullptr;
+    if (v && !prevVowel) syl++;
+    prevVowel = v;
+  }
+  if (!syl && letters) syl = std::max(1, letters / 3);  // "hmm", digits, scripts without listed vowels
+  return syl;
+}
+
+static double LineSyllables(const std::vector<std::wstring>& parts) {
+  double n = 0;
+  for (auto& p : parts) n += Syllables(p);
+  return n;
+}
+
+// Share of the line's sung time per word: syllables, a little for length, and the last word,
+// which singers tend to hold, gets a bit more.
+static std::vector<double> WordWeights(const std::vector<std::wstring>& parts) {
+  std::vector<double> w;
+  for (auto& p : parts) {
+    int syl = Syllables(p);
+    w.push_back(syl ? syl + 0.08 * Trim(p).size() : 0.0);
+  }
+  for (size_t i = w.size(); i-- > 0;) {
+    if (w[i] > 0) { w[i] += 0.6; break; }
+  }
+  return w;
+}
+
+static std::vector<Word> BuildWords(const RawLine& l, int lineEnd, double pace) {
   std::vector<Word> words;
   if (!l.tagged.empty()) {
     struct T { std::wstring text; int start; int endTag; };
@@ -220,20 +259,23 @@ static std::vector<Word> BuildWords(const RawLine& l, int lineEnd) {
     return words;
   }
 
-  // Estimate: the line is "sung" over a duration proportional to its length,
-  // capped by the gap to the next line, and split by word length.
+  // Estimate: the line is sung at the song's own pace (ms per syllable, worked out in ParseLrc),
+  // capped by the gap to the next line, and split by syllables.
   std::vector<std::wstring> parts = SplitWords(l.text);
-  double chars = 0;
-  for (auto& p : parts) chars += Trim(p).size();
-  double gap = lineEnd - l.time;
-  double sung = std::max(300.0, std::min(gap * 0.92, std::max(1100.0, chars * 95 + 300)));
+  std::vector<double> w = WordWeights(parts);
   double total = 0;
-  for (auto& p : parts) total += Trim(p).size() + 1.0;
-  if (total <= 0) total = 1;
+  for (double x : w) total += x;
+  if (total <= 0) {  // only symbols ("♪", "..."): spread evenly
+    w.assign(parts.size(), 1.0);
+    total = (double)parts.size();
+  }
+  double gap = lineEnd - l.time;
+  double cap = std::max(gap * 0.92, gap - 250);
+  double sung = std::max(std::min(300.0, gap), std::min(cap, LineSyllables(parts) * pace + 150));
   double t = l.time;
-  for (auto& p : parts) {
-    double d = sung * (Trim(p).size() + 1.0) / total;
-    words.push_back({p, (int)std::llround(t), (int)std::llround(t + d)});
+  for (size_t i = 0; i < parts.size(); i++) {
+    double d = sung * w[i] / total;
+    words.push_back({parts[i], (int)std::llround(t), (int)std::llround(t + d)});
     t += d;
   }
   return words;
@@ -309,21 +351,40 @@ std::vector<Line> ParseLrc(const std::wstring& lrc, int64_t durationMs) {
   }
   std::stable_sort(raw.begin(), raw.end(), [](const RawLine& a, const RawLine& b) { return a.time < b.time; });
 
+  std::vector<int> ends(raw.size());
+  for (size_t i = 0; i < raw.size(); i++) {
+    ends[i] = durationMs ? (int)durationMs : raw[i].time + 6000;
+    for (size_t j = i + 1; j < raw.size(); j++) {
+      if (raw[j].time > raw[i].time) { ends[i] = raw[j].time; break; }
+    }
+  }
+
+  // The song's pace in ms per syllable. Most lines are sung through most of the gap to the next one,
+  // while lines before a pause have long gaps: a low percentile of gap/syllables finds the singing pace.
+  std::vector<double> rates;
+  for (size_t i = 0; i < raw.size(); i++) {
+    if (raw[i].text.empty() || !raw[i].tagged.empty()) continue;
+    double syl = LineSyllables(SplitWords(raw[i].text));
+    if (syl >= 3) rates.push_back((ends[i] - raw[i].time) / syl);
+  }
+  double pace = 260;
+  if (rates.size() >= 4) {
+    size_t k = rates.size() * 35 / 100;
+    std::nth_element(rates.begin(), rates.begin() + k, rates.end());
+    pace = std::clamp(rates[k] * 0.9, 120.0, 520.0);
+  }
+
   std::vector<Line> lines;
   for (size_t i = 0; i < raw.size(); i++) {
     const RawLine& l = raw[i];
-    int end = durationMs ? (int)durationMs : l.time + 6000;
-    for (size_t j = i + 1; j < raw.size(); j++) {
-      if (raw[j].time > l.time) { end = raw[j].time; break; }
-    }
     Line out;
     out.time = l.time;
-    out.end = end;
+    out.end = ends[i];
     if (l.text.empty()) {
       out.interlude = true;
     } else {
       out.text = l.text;
-      out.words = BuildWords(l, end);
+      out.words = BuildWords(l, ends[i], pace);
     }
     lines.push_back(std::move(out));
   }
@@ -345,13 +406,17 @@ Line RetimedLine(const Line& line, const std::wstring& text) {
   std::vector<std::wstring> parts = Tokens(text);
   int start = line.words.empty() ? line.time : line.words.front().start;
   int end = line.words.empty() ? line.end : line.words.back().end;
+  std::vector<double> w = WordWeights(parts);
   double total = 0;
-  for (auto& p : parts) total += Trim(p).size() + 1.0;
-  if (total <= 0) total = 1;
+  for (double x : w) total += x;
+  if (total <= 0) {  // nothing readable: spread evenly
+    w.assign(parts.size(), 1.0);
+    total = (double)parts.size();
+  }
   double t = start;
-  for (auto& p : parts) {
-    double d = (end - start) * (Trim(p).size() + 1.0) / total;
-    out.words.push_back({p, (int)std::llround(t), (int)std::llround(t + d)});
+  for (size_t i = 0; i < parts.size(); i++) {
+    double d = (end - start) * w[i] / total;
+    out.words.push_back({parts[i], (int)std::llround(t), (int)std::llround(t + d)});
     t += d;
   }
   return out;
